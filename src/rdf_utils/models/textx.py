@@ -169,6 +169,7 @@ def record_model_to_graph(
     pkg_id: URIRef,
     create_graph: Callable[[Any, Graph], Graph],
     graph_id: URIRef | None = None,
+    roots: dict[Path, URIRef] | None = None,
 ) -> URIRef:
     """Generate the graph of a textX model in a dataset and add how it was made to a bundle.
 
@@ -179,6 +180,7 @@ def record_model_to_graph(
         pkg_id: the purl of the language's package, from `create_pkg_bundle`
         create_graph: the language's graph builder, called with the model and the graph to fill
         graph_id: the graph to generate into; a new `urn:uuid:` when None
+        roots: the directory-to-identity map the sources are located under; see `add_model_prov`
 
     Returns:
         The IRI of the graph
@@ -187,7 +189,7 @@ def record_model_to_graph(
     bundle = dataset.graph(bundle_id)
     started = datetime.now(UTC)
     create_graph(model, dataset.graph(graph_id))
-    sources = add_model_prov(bundle, model)
+    sources = add_model_prov(bundle, model, roots=roots)
     load_transformation_prov(
         bundle, sources, [graph_id], pkg_id, started=started, ended=datetime.now(UTC)
     )
