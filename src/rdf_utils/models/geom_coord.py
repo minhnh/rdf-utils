@@ -681,14 +681,15 @@ def get_transform_between_frames(
     coord_policy: CoordPolicyProtocol | None = None,
     sample_graph: Graph | None = None,
     record_prov: bool = False,
+    reverse: bool = False,
 ) -> RigidTransform | None:
     """Get the rigid transform between two frames.
 
     Each Pose along the path must have exactly one PoseCoordinate resolving to both a
     PositionCoordinate and an OrientationCoordinate, unless a ``coord_policy`` is given, which
     narrows a Pose with several and is propagated into that coordinate's own component
-    resolution. Position coordinates along the path must share one QUDT unit. Missing coordinate
-    values may be sampled when an ``rng`` is supplied.
+    resolution. Each Pose's translation is read in metres, so the Poses may state any length
+    unit. Missing coordinate values may be sampled when an ``rng`` is supplied.
 
     Parameters:
         of_frame: frame at the start of the path
@@ -698,17 +699,19 @@ def get_transform_between_frames(
         record_prov: Record activities for actual draws in sample_graph.
         sample_graph: Optional destination/cache for sampled values; pass the source graph to materialize there.
         coord_policy: picks one PoseCoordinate, and its component coordinates, when several exist
+        reverse: whether the path may also take a Pose from its ``wrt`` to its ``of`` frame,
+            which enters it inverted
 
     Returns:
         composed rigid transform with its translation in metres, identity for
         the same frame, or None when no Pose path exists
     """
-    path = find_pose_path(of_frame, wrt_frame, graph)
+    path = find_pose_path(of_frame, wrt_frame, graph, reverse=reverse)
     if path is None:
         return None
 
     result = RigidTransform.identity()
-    unit = None
+    frame = of_frame
     for pose, pose_coords in get_pose_coords(graph=graph, poses=path, coord_policy=coord_policy):
         if len(pose_coords) != 1:
             raise ConstraintViolation(
@@ -716,23 +719,18 @@ def get_transform_between_frames(
                 f"Pose {pose.id} must have one coordinate, found {len(pose.coordinate_ids)}",
             )
 
-        pose_coord = pose_coords[0]
-        if unit is None:
-            unit = pose_coord.position_coord.unit
-        elif pose_coord.position_coord.unit != unit:
-            raise ConstraintViolation(
-                "geometry", "PositionCoordinates in a path must share one unit"
-            )
-        result = (
-            get_pose_coord_vals(
-                pose_coord,
-                graph,
-                rng=rng,
-                sample_graph=sample_graph,
-                record_prov=record_prov,
-            )
-            * result
+        transform = get_pose_coord_vals(
+            pose_coords[0],
+            graph,
+            rng=rng,
+            sample_graph=sample_graph,
+            record_prov=record_prov,
         )
+        if pose.of_id == frame:
+            frame = pose.wrt_id
+        else:
+            frame, transform = pose.of_id, transform.inv()
+        result = transform * result
 
     return result
 

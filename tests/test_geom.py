@@ -534,8 +534,10 @@ class GeometryTest(unittest.TestCase):
         assert get_transform_between_frames(frames[2], frames[0], graph) is None
 
         graph.set((position_coords[1], URI_QUDT_PRED_UNIT, URI_QUDT_UNIT_MM))
-        with self.assertRaises(ConstraintViolation):
-            get_transform_between_frames(frames[0], frames[2], graph)
+        transform = get_transform_between_frames(frames[0], frames[2], graph)
+        assert np.allclose(
+            transform.translation, rotations[1].apply(translations[0]) + translations[1] * 1e-3
+        )
 
     def test_relation_paths(self):
         wrappers = {
