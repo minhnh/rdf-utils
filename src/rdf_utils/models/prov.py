@@ -254,6 +254,7 @@ def capture_file_prov(
 
 def copy_file_prov(
     dataset: Dataset,
+    graph_id: URIRef,
     bundle_id: URIRef,
     file: URIRef,
     target: Path,
@@ -264,7 +265,8 @@ def copy_file_prov(
     """Copy a file to a path and record the copy as an alternate of the original.
 
     Parameters:
-        dataset: Dataset with a graph stating the file's location and holding the bundle.
+        dataset: Dataset holding the graph that locates the file and the bundle.
+        graph_id: The graph in the dataset stating the file's location and hash.
         bundle_id: The `prov:Bundle` in the dataset receiving the copy's provenance.
         file: File entity to copy.
         target: Path of the copy.
@@ -275,15 +277,14 @@ def copy_file_prov(
         File entity URI of the copy.
 
     Raises:
-        FileNotFoundError: When no graph of the dataset locates the file, or it is missing on disk.
+        FileNotFoundError: When the graph does not locate the file, or it is missing on disk.
         ValueError: When the file is not at a `file:` location, or its content no longer has the
             hash recorded for it.
     """
-    located = next(dataset.quads((file, PROV.atLocation, None, None)), None)
-    if located is None:
-        raise FileNotFoundError(f"File entity '{file}' has no location")
-    graph = dataset.graph(located[3])
+    graph = dataset.graph(graph_id)
     path = get_file_path(graph, file)
+    if path is None:
+        raise FileNotFoundError(f"File entity '{file}' has no location in graph '{graph_id}'")
     recorded = graph.value(file, DCTERMS.identifier)
     if recorded is not None and get_file_hash(path) != recorded:
         raise ValueError(f"'{path}' changed since it was recorded as '{file}'")
@@ -962,21 +963,23 @@ def record_graph_to_text(
         output_file: the file to write the text to
         source_files: the files `render_text` reads besides the graph, e.g. its template; one
             in the package is located under its purl, any other by `capture_file_prov`
-        roots: shared directory-to-identity map the output is located under; see
-            `capture_file_prov`
+        roots: shared directory-to-identity map the sources and the output are located under,
+            with the package's directory added; see `capture_file_prov`
 
     Raises:
         FileNotFoundError: when a source file is missing; nothing is written
     """
     bundle = dataset.graph(bundle_id)
     output_file = Path(output_file).resolve()
-    package_roots = {} if info.directory is None else {info.directory: info.purl}
+    roots = {} if roots is None else roots
+    if info.directory is not None:
+        roots.setdefault(info.directory, info.purl)
     started = datetime.now(UTC)
-    sources = {capture_file_prov(bundle, path, roots=package_roots) for path in source_files}
+    sources = {capture_file_prov(bundle, path, roots=roots) for path in source_files}
     output_file.write_text(render_text(dataset.graph(graph_id)))
 
     add_entity(bundle, graph_id)
-    output_id = capture_file_prov(bundle, output_file, roots={} if roots is None else roots)
+    output_id = capture_file_prov(bundle, output_file, roots=roots)
     sources.add(graph_id)
     load_transformation_prov(
         bundle, sources, [output_id], info.purl, started=started, ended=datetime.now(UTC)
