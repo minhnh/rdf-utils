@@ -532,6 +532,12 @@ class GeometryTest(unittest.TestCase):
             get_transform_between_frames(frames[0], frames[0], graph).as_matrix(), np.eye(4)
         )
         assert get_transform_between_frames(frames[2], frames[0], graph) is None
+        backward = get_transform_between_frames(frames[2], frames[0], graph, reverse=True)
+        assert np.allclose(backward.as_matrix(), np.linalg.inv(transform.as_matrix()))
+        assert np.allclose(
+            get_transform_between_frames(frames[0], frames[2], graph, reverse=True).as_matrix(),
+            transform.as_matrix(),
+        )
 
         graph.set((position_coords[1], URI_QUDT_PRED_UNIT, URI_QUDT_UNIT_MM))
         transform = get_transform_between_frames(frames[0], frames[2], graph)

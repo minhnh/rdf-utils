@@ -341,40 +341,41 @@ def find_relation_path(
     backward_frontier = {end_entity}
     forward_distance = {start_entity: 0}
     backward_distance = {end_entity: 0}
-    forward_previous: dict[URIRef, tuple[URIRef, URIRef]] = {}
-    backward_next: dict[URIRef, tuple[URIRef, URIRef]] = {}
-    against_too = (False, True) if reverse else (False,)
+    step_toward_start: dict[URIRef, tuple[URIRef, URIRef]] = {}
+    step_toward_end: dict[URIRef, tuple[URIRef, URIRef]] = {}
 
     while forward_frontier and backward_frontier:
         next_forward: set[URIRef] = set()
         for current in forward_frontier:
             distance = forward_distance[current] + 1
-            for against in against_too:
-                for next_entity, relation in relation_neighbors(
-                    current, rel_type, graph, reverse=against
-                ):
-                    if next_entity in forward_distance:
-                        continue
+            next_steps = relation_neighbors(current, rel_type, graph, reverse=False)
+            if reverse:
+                next_steps += relation_neighbors(current, rel_type, graph, reverse=True)
+            for next_entity, relation in next_steps:
+                if next_entity in forward_distance:
+                    continue
 
-                    forward_distance[next_entity] = distance
-                    forward_previous[next_entity] = (current, relation)
-                    next_forward.add(next_entity)
+                forward_distance[next_entity] = distance
+                step_toward_start[next_entity] = (current, relation)
+                next_forward.add(next_entity)
 
         forward_frontier = next_forward
 
         next_backward: set[URIRef] = set()
         for current in backward_frontier:
             distance = backward_distance[current] + 1
-            for against in against_too:
-                for previous_entity, relation in relation_neighbors(
-                    current, rel_type, graph, reverse=not against
-                ):
-                    if previous_entity in backward_distance:
-                        continue
+            # Walking from the end, a forward step arrives at a relation's `wrt`, so the
+            # `reverse` flags are swapped.
+            previous_steps = relation_neighbors(current, rel_type, graph, reverse=True)
+            if reverse:
+                previous_steps += relation_neighbors(current, rel_type, graph, reverse=False)
+            for previous_entity, relation in previous_steps:
+                if previous_entity in backward_distance:
+                    continue
 
-                    backward_distance[previous_entity] = distance
-                    backward_next[previous_entity] = (current, relation)
-                    next_backward.add(previous_entity)
+                backward_distance[previous_entity] = distance
+                step_toward_end[previous_entity] = (current, relation)
+                next_backward.add(previous_entity)
 
         backward_frontier = next_backward
 
@@ -390,12 +391,12 @@ def find_relation_path(
         path = []
         current = meeting
         while current != start_entity:
-            current, relation = forward_previous[current]
+            current, relation = step_toward_start[current]
             path.append(relation)
         path.reverse()
         current = meeting
         while current != end_entity:
-            current, relation = backward_next[current]
+            current, relation = step_toward_end[current]
             path.append(relation)
         return path
 
