@@ -147,7 +147,7 @@ def add_file_entity(
     return file_id
 
 
-def get_file_hash(path: Path) -> Literal:
+def compute_file_hash(path: Path) -> Literal:
     """The hash of a file's bytes, as `add_file_hash` states it.
 
     The hash is an RFC 6920 named-information string, `ni:///sha-256;<digest>`, digest base64url
@@ -175,7 +175,46 @@ def add_file_hash(graph: Graph, file_id: URIRef) -> None:
     path = get_file_path(graph, file_id)
     if path is None:
         raise ValueError(f"File entity '{file_id}' has no location")
-    graph.add((file_id, DCTERMS.identifier, get_file_hash(path)))
+    graph.add((file_id, DCTERMS.identifier, compute_file_hash(path)))
+
+
+def get_file_hash(graph: Graph, file_id: URIRef) -> Literal | None:
+    """The hash of a file's bytes as the graph records it, by `add_file_hash`.
+
+    Parameters:
+        graph: RDF graph the file is described in
+        file_id: URI of the file
+
+    Returns:
+        The hash literal; None when the graph records no hash for the file
+    """
+    return graph.value(file_id, DCTERMS.identifier)
+
+
+def check_file_hash(graph: Graph, file_id: URIRef) -> Path:
+    """Locate a file and check that its bytes still have the hash the graph records for it.
+
+    A file the graph records no hash for is located without a check.
+
+    Parameters:
+        graph: RDF graph the file is described in
+        file_id: URI of the file
+
+    Returns:
+        Path of the file
+
+    Raises:
+        FileNotFoundError: when the graph locates the file nowhere, or it is missing on disk
+        ValueError: when the file is not at a `file:` location, or its bytes no longer have the
+            recorded hash
+    """
+    path = get_file_path(graph, file_id)
+    if path is None:
+        raise FileNotFoundError(f"File entity '{file_id}' has no location")
+    recorded = get_file_hash(graph, file_id)
+    if recorded is not None and compute_file_hash(path) != recorded:
+        raise ValueError(f"'{path}' changed since it was recorded as '{file_id}'")
+    return path
 
 
 def capture_file_prov(
@@ -281,13 +320,7 @@ def copy_file_prov(
         ValueError: When the file is not at a `file:` location, or its content no longer has the
             hash recorded for it.
     """
-    graph = dataset.graph(graph_id)
-    path = get_file_path(graph, file)
-    if path is None:
-        raise FileNotFoundError(f"File entity '{file}' has no location in graph '{graph_id}'")
-    recorded = graph.value(file, DCTERMS.identifier)
-    if recorded is not None and get_file_hash(path) != recorded:
-        raise ValueError(f"'{path}' changed since it was recorded as '{file}'")
+    path = check_file_hash(dataset.graph(graph_id), file)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, target)
     bundle = dataset.graph(bundle_id)
