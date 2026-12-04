@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import re
+import shutil
 import sys
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
@@ -146,11 +147,26 @@ def add_file_entity(
     return file_id
 
 
-def add_file_hash(graph: Graph, file_id: URIRef) -> None:
-    """State the hash of a file's bytes as its `dcterms:identifier`, reading it from its location.
+def compute_file_hash(path: Path) -> Literal:
+    """The hash of a file's bytes, as `add_file_hash` states it.
 
     The hash is an RFC 6920 named-information string, `ni:///sha-256;<digest>`, digest base64url
     unpadded: the same bytes have the same string.
+
+    Parameters:
+        path: the file to read
+
+    Returns:
+        The hash literal
+    """
+    with path.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").digest()
+    encoded = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    return Literal(f"ni:///sha-256;{encoded}")
+
+
+def add_file_hash(graph: Graph, file_id: URIRef) -> None:
+    """State the hash of a file's bytes as its `dcterms:identifier`, reading it from its location.
 
     Parameters:
         graph: RDF graph to add the identifier to
@@ -159,10 +175,46 @@ def add_file_hash(graph: Graph, file_id: URIRef) -> None:
     path = get_file_path(graph, file_id)
     if path is None:
         raise ValueError(f"File entity '{file_id}' has no location")
-    with path.open("rb") as file:
-        digest = hashlib.file_digest(file, "sha256").digest()
-    encoded = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-    graph.add((file_id, DCTERMS.identifier, Literal(f"ni:///sha-256;{encoded}")))
+    graph.add((file_id, DCTERMS.identifier, compute_file_hash(path)))
+
+
+def get_file_hash(graph: Graph, file_id: URIRef) -> Literal | None:
+    """The hash of a file's bytes as the graph records it, by `add_file_hash`.
+
+    Parameters:
+        graph: RDF graph the file is described in
+        file_id: URI of the file
+
+    Returns:
+        The hash literal; None when the graph records no hash for the file
+    """
+    return graph.value(file_id, DCTERMS.identifier)
+
+
+def check_file_hash(graph: Graph, file_id: URIRef) -> Path:
+    """Locate a file and check that its bytes still have the hash the graph records for it.
+
+    A file the graph records no hash for is located without a check.
+
+    Parameters:
+        graph: RDF graph the file is described in
+        file_id: URI of the file
+
+    Returns:
+        Path of the file
+
+    Raises:
+        FileNotFoundError: when the graph locates the file nowhere, or it is missing on disk
+        ValueError: when the file is not at a `file:` location, or its bytes no longer have the
+            recorded hash
+    """
+    path = get_file_path(graph, file_id)
+    if path is None:
+        raise FileNotFoundError(f"File entity '{file_id}' has no location")
+    recorded = get_file_hash(graph, file_id)
+    if recorded is not None and compute_file_hash(path) != recorded:
+        raise ValueError(f"'{path}' changed since it was recorded as '{file_id}'")
+    return path
 
 
 def capture_file_prov(
@@ -237,6 +289,46 @@ def capture_file_prov(
     if captured is not None:
         captured[path] = file_id
     return file_id
+
+
+def copy_file_prov(
+    dataset: Dataset,
+    graph_id: URIRef,
+    bundle_id: URIRef,
+    file: URIRef,
+    target: Path,
+    *,
+    roots: dict[Path, URIRef],
+    activity: URIRef,
+) -> URIRef:
+    """Copy a file to a path and record the copy as an alternate of the original.
+
+    Parameters:
+        dataset: Dataset holding the graph that locates the file and the bundle.
+        graph_id: The graph in the dataset stating the file's location and hash.
+        bundle_id: The `prov:Bundle` in the dataset receiving the copy's provenance.
+        file: File entity to copy.
+        target: Path of the copy.
+        roots: Shared directory-to-identity map the copy is located under; see `capture_file_prov`.
+        activity: Activity the copy `prov:wasGeneratedBy`.
+
+    Returns:
+        File entity URI of the copy.
+
+    Raises:
+        FileNotFoundError: When the graph does not locate the file, or it is missing on disk.
+        ValueError: When the file is not at a `file:` location, or its content no longer has the
+            hash recorded for it.
+    """
+    path = check_file_hash(dataset.graph(graph_id), file)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, target)
+    bundle = dataset.graph(bundle_id)
+    add_entity(bundle, file)
+    copy = capture_file_prov(bundle, target, roots=roots)
+    bundle.add((copy, PROV.wasGeneratedBy, activity))
+    bundle.add((copy, PROV.alternateOf, file))
+    return copy
 
 
 def add_relative_location(graph: Graph, root: URIRef, rel_path: str) -> URIRef:
@@ -902,6 +994,7 @@ def record_graph_to_text(
     render_text: Callable[[Graph], str],
     output_file: str | Path,
     source_files: Iterable[str | Path] = (),
+    roots: dict[Path, URIRef] | None = None,
 ) -> None:
     """Write the text of a graph in a dataset to a file and add how it was made to a bundle.
 
@@ -914,22 +1007,23 @@ def record_graph_to_text(
         output_file: the file to write the text to
         source_files: the files `render_text` reads besides the graph, e.g. its template; one
             in the package is located under its purl, any other by `capture_file_prov`
+        roots: shared directory-to-identity map the sources and the output are located under,
+            with the package's directory added; see `capture_file_prov`
 
     Raises:
         FileNotFoundError: when a source file is missing; nothing is written
     """
     bundle = dataset.graph(bundle_id)
     output_file = Path(output_file).resolve()
-    roots = {} if info.directory is None else {info.directory: info.purl}
+    roots = {} if roots is None else roots
+    if info.directory is not None:
+        roots.setdefault(info.directory, info.purl)
     started = datetime.now(UTC)
     sources = {capture_file_prov(bundle, path, roots=roots) for path in source_files}
     output_file.write_text(render_text(dataset.graph(graph_id)))
 
     add_entity(bundle, graph_id)
-    output_id = add_file_entity(
-        bundle, add_directory_location(bundle, output_file.parent), output_file.name
-    )
-    add_file_hash(bundle, output_id)
+    output_id = capture_file_prov(bundle, output_file, roots=roots)
     sources.add(graph_id)
     load_transformation_prov(
         bundle, sources, [output_id], info.purl, started=started, ended=datetime.now(UTC)
