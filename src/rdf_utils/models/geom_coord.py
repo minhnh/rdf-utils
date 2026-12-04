@@ -647,6 +647,7 @@ def get_pose_coords(
     poses: list[PoseModel],
     *,
     coord_policy: CoordPolicyProtocol | None = None,
+    sampled: bool = False,
 ) -> Generator[tuple[PoseModel, list[PoseCoordModel]], None, None]:
     """Yield each Pose relation with its PoseCoordinate models.
 
@@ -658,18 +659,32 @@ def get_pose_coords(
         graph: RDF graph containing the coordinates
         poses: Pose relations whose coordinates to load
         coord_policy: picks one coordinate of a Pose sampled by several
+        sampled: keep only the coordinates left to draw: a position or orientation that is a
+            SampledQuantity with no values in ``graph``, which `get_pose_coord_vals` needs
+            an ``rng`` for
 
     Yields:
         each Pose relation paired with its loaded coordinates
     """
     for pose in poses:
-        yield (
-            pose,
-            [
-                PoseCoordModel(coord_id=cid, graph=graph, pose=pose, coord_policy=coord_policy)
-                for cid in _narrowed_coord_ids(pose, graph, coord_policy)
-            ],
-        )
+        coords = [
+            PoseCoordModel(coord_id=cid, graph=graph, pose=pose, coord_policy=coord_policy)
+            for cid in _narrowed_coord_ids(pose, graph, coord_policy)
+        ]
+        if sampled:
+            coords = [
+                coord
+                for coord in coords
+                if (
+                    URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.position_coord.types
+                    and get_coord_vectorxyz(coord.position_coord, graph) is None
+                )
+                or (
+                    URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coord.orientation_coord.types
+                    and get_orientation_coord_vals(coord.orientation_coord, graph) is None
+                )
+            ]
+        yield pose, coords
 
 
 def get_transform_between_frames(
@@ -780,6 +795,7 @@ def get_pose_coord_vals(
         to_metres(translation, coord_model.position_coord.unit, coord_model.position_coord.id),
         rotation,
     )
+
 
 
 def get_coord_vectorxyz(coord_model: ModelBase, graph: Graph) -> tuple[float, float, float] | None:
