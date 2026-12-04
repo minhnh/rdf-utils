@@ -20,6 +20,7 @@ from rdf_utils.models.geom_coord import (
     get_or_sample_coord_vectorxyz,
     get_or_sample_orientation_coord,
     get_orientation_coord_vals,
+    get_pose_coords,
     get_quaternion_xyzw,
     get_rotation_between_frames,
     get_transform_between_frames,
@@ -536,6 +537,22 @@ class GeometryTest(unittest.TestCase):
         graph.set((position_coords[1], URI_QUDT_PRED_UNIT, URI_QUDT_UNIT_MM))
         with self.assertRaises(ConstraintViolation):
             get_transform_between_frames(frames[0], frames[2], graph)
+        graph.set((position_coords[1], URI_QUDT_PRED_UNIT, URI_QUDT_UNIT_M))
+
+        path = find_pose_path(frames[0], frames[2], graph)
+        assert len(list(get_pose_coords(graph, path))) == 2
+        assert all(coords == [] for _, coords in get_pose_coords(graph, path, sampled=True))
+
+        # a position without values is left to draw only when it is a SampledQuantity
+        for predicate in (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z):
+            graph.remove((position_coords[0], predicate, None))
+        assert all(coords == [] for _, coords in get_pose_coords(graph, path, sampled=True))
+        graph.add((position_coords[0], RDF.type, URI_DISTRIB_TYPE_SAMPLED_QUANTITY))
+        sampled = [
+            [coord.position_coord.id for coord in coords]
+            for _, coords in get_pose_coords(graph, path, sampled=True)
+        ]
+        assert sampled == [[position_coords[0]], []]
 
     def test_relation_paths(self):
         wrappers = {
