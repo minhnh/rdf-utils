@@ -165,17 +165,22 @@ def compute_file_hash(path: Path) -> Literal:
     return Literal(f"ni:///sha-256;{encoded}")
 
 
-def add_file_hash(graph: Graph, file_id: URIRef) -> None:
+def add_file_hash(graph: Graph, file_id: URIRef, *, check: bool = True) -> None:
     """State the hash of a file's bytes as its `dcterms:identifier`, reading it from its location.
 
     Parameters:
         graph: RDF graph to add the identifier to
         file_id: URI of the file, from `add_file_entity` on this graph
+        check: Verify an existing hash; False recomputes and replaces it.
     """
     path = get_file_path(graph, file_id)
     if path is None:
         raise ValueError(f"File entity '{file_id}' has no location")
-    graph.add((file_id, DCTERMS.identifier, compute_file_hash(path)))
+    current = compute_file_hash(path)
+    recorded = get_file_hash(graph, file_id)
+    if check and recorded is not None and current != recorded:
+        raise ValueError(f"'{path}' changed since it was recorded as '{file_id}'")
+    graph.set((file_id, DCTERMS.identifier, current))
 
 
 def get_file_hash(graph: Graph, file_id: URIRef) -> Literal | None:
@@ -191,32 +196,6 @@ def get_file_hash(graph: Graph, file_id: URIRef) -> Literal | None:
     return graph.value(file_id, DCTERMS.identifier)
 
 
-def check_file_hash(graph: Graph, file_id: URIRef) -> Path:
-    """Locate a file and check that its bytes still have the hash the graph records for it.
-
-    A file the graph records no hash for is located without a check.
-
-    Parameters:
-        graph: RDF graph the file is described in
-        file_id: URI of the file
-
-    Returns:
-        Path of the file
-
-    Raises:
-        FileNotFoundError: when the graph locates the file nowhere, or it is missing on disk
-        ValueError: when the file is not at a `file:` location, or its bytes no longer have the
-            recorded hash
-    """
-    path = get_file_path(graph, file_id)
-    if path is None:
-        raise FileNotFoundError(f"File entity '{file_id}' has no location")
-    recorded = get_file_hash(graph, file_id)
-    if recorded is not None and compute_file_hash(path) != recorded:
-        raise ValueError(f"'{path}' changed since it was recorded as '{file_id}'")
-    return path
-
-
 def capture_file_prov(
     graph: Graph,
     path: str | Path,
@@ -225,6 +204,7 @@ def capture_file_prov(
     captured: dict[Path, URIRef] | None = None,
     allow_missing: bool = False,
     fmt: MediaType | None = None,
+    check: bool = True,
 ) -> URIRef:
     """Record a file's location and hash, reusing known roots and previously captured files.
 
@@ -239,6 +219,7 @@ def capture_file_prov(
         captured: Optional file-path-to-entity map; reuse the first capture without reading again.
         allow_missing: Keep the file location without a hash when the file is missing.
         fmt: Media type, for a file whose extension does not give it; see `add_file_entity`.
+        check: Verify existing hashes; False replaces them. Cache hits bypass checking.
 
     Returns:
         File entity URI.
@@ -274,7 +255,7 @@ def capture_file_prov(
 
     file_id = add_file_entity(graph, identity, path.relative_to(directory), fmt=fmt)
     try:
-        add_file_hash(graph, file_id)
+        add_file_hash(graph, file_id, check=check)
     except FileNotFoundError:
         if not allow_missing:
             raise
@@ -320,12 +301,12 @@ def copy_file_prov(
         ValueError: When the file is not at a `file:` location, or its content no longer has the
             hash recorded for it.
     """
-    path = check_file_hash(dataset.graph(graph_id), file)
+    path = get_file_path(dataset.graph(graph_id), file, check_hash=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, target)
     bundle = dataset.graph(bundle_id)
     add_entity(bundle, file)
-    copy = capture_file_prov(bundle, target, roots=roots)
+    copy = capture_file_prov(bundle, target, roots=roots, check=False)
     bundle.add((copy, PROV.wasGeneratedBy, activity))
     bundle.add((copy, PROV.alternateOf, file))
     return copy
@@ -425,21 +406,27 @@ def resolve_location(graph: Graph, location: Node) -> URIRef:
     raise ValueError(f"location '{location}' is neither an IRI nor a relative location")
 
 
-def get_file_path(graph: Graph, node: Node) -> Path | None:
+def get_file_path(graph: Graph, node: Node, *, check_hash: bool = False) -> Path | None:
     """The local file a node is at, its `prov:atLocation` resolved by `resolve_location`.
 
     Parameters:
         graph: RDF graph the node is described in
         node: the node, e.g. a file entity
+        check_hash: Verify any recorded hash against current bytes before returning the path.
 
     Returns:
-        Path of the file; None when the node has no location
+        Path of the file; None when the node has no location and checking is disabled.
+        Without a recorded hash, checking resolves the path without hashing.
 
     Raises:
-        ValueError: when the location resolves to an IRI that is not `file:`, e.g. `https:`
+        ValueError: when the location is not local, or a recorded hash differs.
+        FileNotFoundError: when checking is enabled and no location is stated, or
+            a file with a recorded hash is missing.
     """
     location = graph.value(node, PROV.atLocation)
     if location is None:
+        if check_hash:
+            raise FileNotFoundError(f"File entity '{node}' has no location")
         return None
     resolved = resolve_location(graph, location)
     scheme = urlsplit(resolved).scheme
@@ -447,7 +434,12 @@ def get_file_path(graph: Graph, node: Node) -> Path | None:
         raise ValueError(
             f"'{node}' is at '{resolved}' -- a '{scheme}:' IRI, not a local `file:` path"
         )
-    return path_from_file_url(str(resolved))
+    path = path_from_file_url(str(resolved))
+    if check_hash:
+        recorded = get_file_hash(graph, node)
+        if recorded is not None and compute_file_hash(path) != recorded:
+            raise ValueError(f"'{path}' changed since it was recorded as '{node}'")
+    return path
 
 
 def get_linked_file_path(
@@ -1023,7 +1015,7 @@ def record_graph_to_text(
     output_file.write_text(render_text(dataset.graph(graph_id)))
 
     add_entity(bundle, graph_id)
-    output_id = capture_file_prov(bundle, output_file, roots=roots)
+    output_id = capture_file_prov(bundle, output_file, roots=roots, check=False)
     sources.add(graph_id)
     load_transformation_prov(
         bundle, sources, [output_id], info.purl, started=started, ended=datetime.now(UTC)
@@ -1116,6 +1108,7 @@ def capture_resolved_source_prov(
     resolver: OpenerDirector | None = None,
     roots: dict[Path, URIRef],
     captured: dict[Path, URIRef] | None = None,
+    check: bool = True,
 ) -> URIRef:
     """Capture a loaded source using available resolver metadata, without downloading.
 
@@ -1128,18 +1121,19 @@ def capture_resolved_source_prov(
         source: Filesystem path or source URI.
         resolver: Opener used to load the source; only IriToFileResolver provides local metadata.
         roots: Shared local directory-to-identity mapping for file capture.
+        check: Verify existing hashes; False replaces them. Cache hits bypass checking.
         captured: Optional map of previously captured local files.
 
     Returns:
         Captured source entity URI.
     """
     if isinstance(source, Path) or Path(source).is_absolute():
-        return capture_file_prov(graph, source, roots=roots, captured=captured)
+        return capture_file_prov(graph, source, roots=roots, captured=captured, check=check)
 
     scheme = urlsplit(source).scheme
     if not scheme or scheme == "file":
         path = path_from_file_url(source) if scheme == "file" else Path(source)
-        return capture_file_prov(graph, path, roots=roots, captured=captured)
+        return capture_file_prov(graph, path, roots=roots, captured=captured, check=check)
 
     if isinstance(resolver, IriToFileResolver):
         local_path, downloaded = resolver.opened_sources.get(str(source), (None, False))
@@ -1154,9 +1148,9 @@ def capture_resolved_source_prov(
 
     if downloaded:
         local = add_file_entity(graph, None, local_path)
-        add_file_hash(graph, local)
+        add_file_hash(graph, local, check=check)
     else:
-        local = capture_file_prov(graph, local_path, roots=roots, captured=captured)
+        local = capture_file_prov(graph, local_path, roots=roots, captured=captured, check=check)
 
     if local != remote:
         graph.add((local, PROV.alternateOf, remote))
