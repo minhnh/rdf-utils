@@ -629,8 +629,7 @@ class ProvTest(unittest.TestCase):
         )
         self.assertEqual(get_file_path(self.graph, log), Path("/tmp/run/frames.log"))
         self.assertIsNone(get_file_path(self.graph, MODEL))
-        with self.assertRaisesRegex(FileNotFoundError, "no location"):
-            get_file_path(self.graph, MODEL, check_hash=True)
+        self.assertIsNone(get_file_path(self.graph, MODEL, check_hash=True))
         self.graph.add((SAMPLE, PROV.atLocation, URIRef("https://example.org/data/scan.bag")))
         with self.assertRaises(ValueError):
             get_file_path(self.graph, SAMPLE)
@@ -866,6 +865,19 @@ def test_explicit_url_capture_uses_open_outcome(tmp_path, downloaded):
     assert graph.value(local, SDO.identifier) == (None if downloaded else Literal("revision"))
     assert get_file_path(graph, local) == path
     assert graph.value(local, DCTERMS.identifier) is not None
+    from rdf_utils.models.prov import compute_file_hash
+
+    original = graph.value(local, DCTERMS.identifier)
+    path.write_text('{"changed": true}')
+    with pytest.raises(ValueError, match="changed since"):
+        capture_resolved_source_prov(graph, iri, resolver=resolver, roots={})
+    assert graph.value(local, DCTERMS.identifier) == original
+    assert (
+        capture_resolved_source_prov(graph, iri, resolver=resolver, roots={}, check=False) == source
+    )
+    assert list(graph.objects(local, DCTERMS.identifier)) == [compute_file_hash(path)]
+    assert graph.value(local, PROV.alternateOf) == remote
+    assert graph.value(remote, DCTERMS.identifier) is None
 
 
 @pytest.mark.parametrize("scheme", ["http", "https", "file"])
@@ -934,3 +946,69 @@ def test_capture_checks_hash_unless_overwrite_is_requested(tmp_path, capture):
     assert capture(graph, path, roots={}, check=False) == entity
     (updated,) = graph.objects(entity, DCTERMS.identifier)
     assert updated != original
+
+
+def test_copy_overwrites_target_hash_in_same_bundle(tmp_path):
+    from rdf_utils.models.prov import compute_file_hash, copy_file_prov
+
+    dataset = Dataset()
+    graph_id = URIRef("urn:sources")
+    bundle_id = create_bundle(dataset, PKG)
+    graph, bundle = dataset.graph(graph_id), dataset.graph(bundle_id)
+    target = tmp_path / "output.usd"
+    roots = {}
+    outputs = []
+    for index, content in enumerate((b"first", b"second")):
+        path = tmp_path / f"source-{index}.usd"
+        path.write_bytes(content)
+        source = capture_file_prov(graph, path, roots={})
+        outputs.append(
+            copy_file_prov(
+                dataset,
+                graph_id,
+                bundle_id,
+                source,
+                target,
+                roots=roots,
+                activity=RUN,
+            )
+        )
+        assert target.read_bytes() == content
+        assert list(bundle.objects(outputs[-1], DCTERMS.identifier)) == [compute_file_hash(target)]
+    assert outputs[0] == outputs[1]
+    with pytest.raises(FileNotFoundError, match="no location"):
+        copy_file_prov(
+            dataset, graph_id, bundle_id, URIRef("urn:missing"), target, roots=roots, activity=RUN
+        )
+
+
+def test_render_overwrites_output_hash_in_same_bundle(tmp_path):
+    from rdf_utils.models.prov import compute_file_hash, record_graph_to_text
+
+    dataset = Dataset()
+    graph_id = URIRef("urn:model")
+    bundle_id = create_bundle(dataset, PKG)
+    info = PackageInfo(name="test", purl=PKG)
+    output = tmp_path / "output.ttl"
+    bundle, roots = dataset.graph(bundle_id), {}
+    ids = []
+    for text in ("first", "second"):
+        record_graph_to_text(
+            dataset,
+            graph_id,
+            bundle_id,
+            info,
+            lambda graph, text=text: text,
+            output,
+            roots=roots,
+        )
+        assert output.read_text() == text
+        ids.append(
+            next(
+                entity
+                for entity in bundle.subjects(DCTERMS.identifier, None)
+                if get_file_path(bundle, entity) == output
+            )
+        )
+        assert list(bundle.objects(ids[-1], DCTERMS.identifier)) == [compute_file_hash(output)]
+    assert ids[0] == ids[1]

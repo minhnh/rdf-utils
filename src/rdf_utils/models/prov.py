@@ -302,6 +302,8 @@ def copy_file_prov(
             hash recorded for it.
     """
     path = get_file_path(dataset.graph(graph_id), file, check_hash=True)
+    if path is None:
+        raise FileNotFoundError(f"File entity '{file}' has no location")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, target)
     bundle = dataset.graph(bundle_id)
@@ -415,18 +417,15 @@ def get_file_path(graph: Graph, node: Node, *, check_hash: bool = False) -> Path
         check_hash: Verify any recorded hash against current bytes before returning the path.
 
     Returns:
-        Path of the file; None when the node has no location and checking is disabled.
+        Path of the file; None when the node has no location, regardless of checking.
         Without a recorded hash, checking resolves the path without hashing.
 
     Raises:
         ValueError: when the location is not local, or a recorded hash differs.
-        FileNotFoundError: when checking is enabled and no location is stated, or
-            a file with a recorded hash is missing.
+        FileNotFoundError: when checking is enabled and a file with a recorded hash is missing.
     """
     location = graph.value(node, PROV.atLocation)
     if location is None:
-        if check_hash:
-            raise FileNotFoundError(f"File entity '{node}' has no location")
         return None
     resolved = resolve_location(graph, location)
     scheme = urlsplit(resolved).scheme
