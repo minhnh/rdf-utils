@@ -21,7 +21,7 @@ from scipy.spatial.transform import RigidTransform, Rotation
 
 from rdf_utils.collection import add_literal_list_pred, load_list_re
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.common import ModelBase, get_node_types
+from rdf_utils.models.common import ModelBase
 from rdf_utils.models.distribution import distrib_from_sampled_quantity, sample_from_distrib
 from rdf_utils.models.geom_rel import (
     FrameModel,
@@ -142,9 +142,15 @@ class IFrameRelationCoord(ModelBase):
 
 
 class CoordPolicyProtocol(Protocol):
-    """Choose one coordinate among a relation's candidates; context travels in ``**kwargs``."""
+    """Select coordinate IDs from a pose, position, or orientation relation."""
 
-    def __call__(self, candidates: list[URIRef], **kwargs: Any) -> URIRef: ...
+    def __call__(
+        self,
+        relation: PositionModel | OrientationModel | PoseModel,
+        *,
+        graph: Graph,
+        **kwargs: Any,
+    ) -> list[URIRef]: ...
 
 
 def _resolve_coord_evaluator(graph: Graph, evaluator_id: URIRef) -> CoordPolicyProtocol:
@@ -153,13 +159,12 @@ def _resolve_coord_evaluator(graph: Graph, evaluator_id: URIRef) -> CoordPolicyP
     Raises:
         TypeError: the evaluator's type is unsupported, or it does not resolve to a callable
     """
-    eval_types = get_node_types(graph=graph, node_id=evaluator_id)
-    if URI_PY_TYPE_MODULE_ATTR not in eval_types:
+    model = ModelBase(node_id=evaluator_id, graph=graph)
+    if URI_PY_TYPE_MODULE_ATTR not in model.types:
         raise TypeError(
-            f"coordinate evaluator '{evaluator_id}' has unsupported types: {eval_types}"
+            f"coordinate evaluator '{evaluator_id}' has unsupported types: {model.types}"
         )
 
-    model = ModelBase(node_id=evaluator_id, graph=graph, types=eval_types)
     load_py_module_attr(graph=graph, model=model)
     evaluator = import_attr_from_model(model=model)
     if isclass(evaluator):
@@ -172,37 +177,31 @@ def _resolve_coord_evaluator(graph: Graph, evaluator_id: URIRef) -> CoordPolicyP
     return evaluator
 
 
-def select_coordinate(
+def select_coords(
     relation: PositionModel | OrientationModel | PoseModel,
     graph: Graph,
     coord_policy: CoordPolicyProtocol | None = None,
     **kwargs: Any,
-) -> URIRef | None:
-    """The one coordinate of ``relation`` to use, or None when the caller must decide: no
-    candidate at all, or several with no policy to choose among them.
+) -> list[URIRef]:
+    """Select coordinate IDs of ``relation``, or all candidates when no policy is specified.
 
-    A caller-supplied ``coord_policy`` takes precedence -- it is for open queries a specification
-    does not depend on. Absent one, a policy declared on the relation via ``geom-coord:has-coordinate-policy`` is resolved
-    and used instead: declaring the choice in the graph is what a specification depends on.
+    An explicit policy overrides the relation's RDF-declared evaluator
+    (``geom-coord:has-coordinate-policy``). Policies receive the relation, graph,
+    and optional pose-component context in kwargs.
 
     Parameters:
-        relation: the relation whose coordinates to choose among
+        relation: relation containing the candidate coordinate IDs
         graph: RDF graph containing the coordinates and any declared evaluator
-        coord_policy: picks one coordinate among several; takes precedence over the graph
-        **kwargs: passed through to the policy, e.g. ``coord_id``/``component`` for a Pose's
-            components
+        coord_policy: callable selecting coordinate IDs from the relation model
+        **kwargs: policy context, e.g. ``coord_id`` and ``component`` for pose components
 
     Returns:
-        the chosen coordinate's URI, or None when the caller must decide what to do
+        the selected coordinate IDs; an empty list excludes all candidates
     """
     candidates = list(relation.coordinate_ids)
-    if len(candidates) == 1:
-        return candidates[0]
     if not candidates:
-        return None
-
-    policy = coord_policy
-    if policy is None:
+        return []
+    if coord_policy is None:
         found = graph.value(
             subject=relation.id, predicate=URI_GEOM_PRED_HAS_COORD_POLICY, any=False
         )
@@ -212,31 +211,44 @@ def select_coordinate(
                     "geometry",
                     f"{relation.id} links to a non-URI policy via 'has-coordinate-policy': {found}",
                 )
-            policy = _resolve_coord_evaluator(graph, found)
-    if policy is None:
-        return None
-
-    chosen = policy(candidates, graph=graph, relation=relation.id, **kwargs)
-    if chosen not in relation.coordinate_ids:
+            coord_policy = _resolve_coord_evaluator(graph, found)
+    if coord_policy is None:
+        return candidates
+    chosen = coord_policy(relation, graph=graph, **kwargs)
+    if not isinstance(chosen, list) or any(
+        not isinstance(cid, URIRef) or cid not in relation.coordinate_ids for cid in chosen
+    ):
         raise ConstraintViolation(
             "geometry",
-            f"coord_policy returned '{chosen}', which is not a coordinate of relation "
-            f"'{relation.id}': {candidates}",
+            f"coord_policy returned {chosen!r}; expected a list of coordinates of "
+            f"relation '{relation.id}': {candidates}",
         )
     return chosen
 
 
-def _narrowed_coord_ids(
+def select_coordinate(
     relation: PositionModel | OrientationModel | PoseModel,
     graph: Graph,
-    coord_policy: CoordPolicyProtocol | None,
-) -> list[URIRef]:
-    """The relation's coordinate to use as a one-element list, or all of them when neither a
-    ``coord_policy`` nor a graph-declared evaluator picks one."""
-    chosen = select_coordinate(relation, graph, coord_policy)
-    if chosen is not None:
-        return [chosen]
-    return list(relation.coordinate_ids)
+    coord_policy: CoordPolicyProtocol | None = None,
+    **kwargs: Any,
+) -> URIRef | None:
+    """Return the sole selected coordinate, or None for zero or multiple results.
+
+    An explicit policy overrides the relation's RDF-declared evaluator
+    (``geom-coord:has-coordinate-policy``). Policies receive the relation, graph,
+    and optional pose-component context in kwargs.
+
+    Parameters:
+        relation: relation containing the candidate coordinate IDs
+        graph: RDF graph containing the coordinates and any declared evaluator
+        coord_policy: callable selecting coordinate IDs from the relation model
+        **kwargs: policy context, e.g. ``coord_id`` and ``component`` for pose components
+
+    Returns:
+        the selected coordinate ID when exactly one remains, otherwise None
+    """
+    selected = select_coords(relation, graph, coord_policy, **kwargs)
+    return selected[0] if len(selected) == 1 else None
 
 
 class PoseCoordModel(IFrameRelationCoord):
@@ -257,7 +269,7 @@ class PoseCoordModel(IFrameRelationCoord):
         coord_id: URI of the PoseCoordinate in the graph
         graph: RDF graph for loading attributes
         pose: optional preloaded Pose relation; must match the coordinate's ``of-pose`` URI
-        coord_policy: picks one Position/Orientation coordinate when the relation has several
+        coord_policy: selects Position/Orientation coordinate when the relation has several
     """
 
     position_coord: PositionCoordModel
@@ -470,12 +482,12 @@ def get_position_coords(
     """Yield each Position relation with its PositionCoordinate models.
 
     A Position sampled by several coordinates yields all of them, unless a ``coord_policy`` or a
-    graph-declared evaluator on the Position narrows it to the one it picks.
+    graph-declared evaluator on the Position selects a subset.
 
     Parameters:
         graph: RDF graph containing the coordinates
         position_rels: Position relations whose coordinates to load
-        coord_policy: picks one coordinate of a Position sampled by several
+        coord_policy: selects coordinates of a Position sampled by several
 
     Yields:
         each Position relation paired with its loaded coordinates
@@ -485,7 +497,7 @@ def get_position_coords(
             position,
             [
                 PositionCoordModel(coord_id=cid, graph=graph, position=position)
-                for cid in _narrowed_coord_ids(position, graph, coord_policy)
+                for cid in select_coords(position, graph, coord_policy)
             ],
         )
 
@@ -514,7 +526,7 @@ def get_translation_between_points(
         rng: optional random generator that enables sampled coordinates
         record_prov: Record activities for actual draws in sample_graph.
         sample_graph: Optional destination/cache for sampled values; pass the source graph to materialize there.
-        coord_policy: picks one PositionCoordinate when a Position has several
+        coord_policy: selects PositionCoordinate when a Position has several
 
     Returns:
         summed XYZ translation in metres, a zero vector for the same point, or
@@ -566,12 +578,12 @@ def get_orientation_coords(
     """Yield each Orientation relation with its OrientationCoordinate models.
 
     An Orientation sampled by several coordinates yields all of them, unless a ``coord_policy``
-    or a graph-declared evaluator on the Orientation narrows it to the one it picks.
+    or a graph-declared evaluator on the Orientation selects a subset.
 
     Parameters:
         graph: RDF graph containing the coordinates
         orientations: Orientation relations whose coordinates to load
-        coord_policy: picks one coordinate of an Orientation sampled by several
+        coord_policy: selects coordinates of an Orientation sampled by several
 
     Yields:
         each Orientation relation paired with its loaded coordinates
@@ -581,7 +593,7 @@ def get_orientation_coords(
             orientation,
             [
                 OrientCoordModel(coord_id=cid, graph=graph, orientation=orientation)
-                for cid in _narrowed_coord_ids(orientation, graph, coord_policy)
+                for cid in select_coords(orientation, graph, coord_policy)
             ],
         )
 
@@ -609,7 +621,7 @@ def get_rotation_between_frames(
         rng: optional random generator that enables sampled coordinates
         record_prov: Record activities for actual draws in sample_graph.
         sample_graph: Optional destination/cache for sampled values; pass the source graph to materialize there.
-        coord_policy: picks one OrientationCoordinate when an Orientation has several
+        coord_policy: selects OrientationCoordinate when an Orientation has several
 
     Returns:
         composed rotation, identity for the same frame, or None when no
@@ -651,13 +663,13 @@ def get_pose_coords(
     """Yield each Pose relation with its PoseCoordinate models.
 
     A Pose sampled by several coordinates yields all of them, unless a ``coord_policy`` or a
-    graph-declared evaluator on the Pose narrows it to the one it picks; the policy is then
+    graph-declared evaluator on the Pose selects a subset; the policy is then
     propagated into that coordinate's own component resolution.
 
     Parameters:
         graph: RDF graph containing the coordinates
         poses: Pose relations whose coordinates to load
-        coord_policy: picks one coordinate of a Pose sampled by several
+        coord_policy: selects coordinates of a Pose sampled by several
 
     Yields:
         each Pose relation paired with its loaded coordinates
@@ -667,7 +679,7 @@ def get_pose_coords(
             pose,
             [
                 PoseCoordModel(coord_id=cid, graph=graph, pose=pose, coord_policy=coord_policy)
-                for cid in _narrowed_coord_ids(pose, graph, coord_policy)
+                for cid in select_coords(pose, graph, coord_policy)
             ],
         )
 
@@ -698,7 +710,7 @@ def get_transform_between_frames(
         rng: optional random generator that enables sampled coordinates
         record_prov: Record activities for actual draws in sample_graph.
         sample_graph: Optional destination/cache for sampled values; pass the source graph to materialize there.
-        coord_policy: picks one PoseCoordinate, and its component coordinates, when several exist
+        coord_policy: selects PoseCoordinate, and its component coordinates, when several exist
         reverse: whether the path may also take a Pose from its ``wrt`` to its ``of`` frame,
             which enters it inverted
 

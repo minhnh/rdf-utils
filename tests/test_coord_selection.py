@@ -11,7 +11,10 @@ from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.geom_coord import (
     PoseCoordModel,
     get_transform_between_frames,
+    select_coordinate,
+    select_coords,
 )
+from rdf_utils.models.geom_rel import PoseModel
 from rdf_utils.models.python import (
     URI_PY_PRED_ATTR_NAME,
     URI_PY_PRED_MODULE_NAME,
@@ -134,21 +137,17 @@ def _base_graph() -> Graph:
     return graph
 
 
-def _last_of_policy(candidates: list[URIRef], **kwargs: Any) -> URIRef:
+def _last_of_policy(relation, **kwargs: Any) -> list[URIRef]:
     """Picks the lexicographically-last candidate."""
-    return max(candidates)
-
-
-def _rogue_policy(candidates: list[URIRef], **kwargs: Any) -> URIRef:
-    return NS["not-a-candidate"]
+    return [max(relation.coordinate_ids)]
 
 
 class _LastOfEvaluator:
     """Module-attribute evaluator: picks the lexicographically-last candidate. Referenced by
     module/attribute name from the graph via `py:ModuleAttribute`, never imported directly."""
 
-    def __call__(self, candidates: list[URIRef], **kwargs: Any) -> URIRef:
-        return max(candidates)
+    def __call__(self, relation, **kwargs: Any) -> list[URIRef]:
+        return [max(relation.coordinate_ids)]
 
 
 def _add_module_attr_evaluator(graph: Graph, node: URIRef, attr: str) -> None:
@@ -158,6 +157,24 @@ def _add_module_attr_evaluator(graph: Graph, node: URIRef, attr: str) -> None:
 
 
 class CoordSelectionTest(unittest.TestCase):
+    def test_subset_selection(self):
+        graph = _base_graph()
+        home, _, _ = _add_coord(graph, "home")
+        start, _, _ = _add_coord(graph, "start")
+        relation = PoseModel(pose_id=POSE, graph=graph)
+        assert set(select_coords(relation, graph)) == {home, start}
+        assert select_coordinate(relation, graph) is None
+        for selected in ([], [home], [start, home]):
+            with self.subTest(selected=selected):
+
+                def policy(relation, selected=selected, **kwargs):
+                    return selected
+
+                assert select_coords(relation, graph, policy) == selected
+                assert select_coordinate(relation, graph, policy) == (
+                    selected[0] if len(selected) == 1 else None
+                )
+
     def test_relation_with_one_coordinate_resolves(self):
         graph = _base_graph()
         home, home_pos, home_ori = _add_coord(graph, "home")
@@ -165,6 +182,12 @@ class CoordSelectionTest(unittest.TestCase):
         model = PoseCoordModel(coord_id=home, graph=graph)
         assert model.position_coord.id == home_pos
         assert model.orientation_coord.id == home_ori
+        assert (
+            select_coords(
+                PoseModel(pose_id=POSE, graph=graph), graph, lambda relation, **kwargs: []
+            )
+            == []
+        )
 
     def test_relation_with_two_coordinates_and_no_policy_raises(self):
         graph = _base_graph()
@@ -185,15 +208,18 @@ class CoordSelectionTest(unittest.TestCase):
         assert model.position_coord.id == start_pos
         assert model.orientation_coord.id == start_ori
 
-    def test_policy_returning_a_non_candidate_raises(self):
+    def test_invalid_policy_results_raise(self):
         graph = _base_graph()
         home, _, _ = _add_coord(graph, "home")
         _add_coord(graph, "start")
+        for invalid in (home, [NS["not-a-candidate"]], [str(home)]):
+            with self.subTest(result=invalid):
 
-        with self.assertRaises(ConstraintViolation) as ctx:
-            PoseCoordModel(coord_id=home, graph=graph, coord_policy=_rogue_policy)
-        assert "not-a-candidate" in str(ctx.exception)
-        assert str(POSITION) in str(ctx.exception)
+                def policy(relation, invalid=invalid, **kwargs):
+                    return invalid
+
+                with self.assertRaises(ConstraintViolation):
+                    PoseCoordModel(coord_id=home, graph=graph, coord_policy=policy)
 
     def test_a_combined_coordinate_wins_over_its_relations_other_coordinates(self):
         """A PoseCoordinate that is itself the PositionCoordinate resolves to itself even when the
