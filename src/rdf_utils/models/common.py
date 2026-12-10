@@ -33,6 +33,10 @@ class ModelBase:
         node_id: URI of the model node in the graph
         graph: RDF graph for loading types if `types` is not specified
         types: the model's types
+
+    Raises:
+        ValueError: If neither graph nor types is provided.
+        TypeError: If the supplied or graph-derived types are empty.
     """
 
     id: URIRef
@@ -46,12 +50,15 @@ class ModelBase:
         self.id = node_id
         if types is not None:
             self.types = types
-        else:
-            assert graph is not None, (
+        elif graph is None:
+            raise ValueError(
                 f"ModelBase.__init__: node '{node_id}': neither 'graph' nor 'types' specified"
             )
+        else:
             self.types = get_node_types(graph=graph, node_id=node_id)
-        assert len(self.types) > 0, f"node '{self.id}' has no type"
+
+        if not self.types:
+            raise TypeError(f"node '{self.id}' has no type")
 
         self._attributes = {}
         self._ns_manager = None

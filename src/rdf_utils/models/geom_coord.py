@@ -157,7 +157,7 @@ def _resolve_coord_evaluator(graph: Graph, evaluator_id: URIRef) -> CoordPolicyP
     """Resolve a graph-declared ``py:ModuleAttribute`` evaluator into a ``CoordPolicyProtocol``.
 
     Raises:
-        TypeError: the evaluator's type is unsupported, or it does not resolve to a callable
+        TypeError: the evaluator's type is missing or unsupported, or it does not resolve to a callable
     """
     model = ModelBase(node_id=evaluator_id, graph=graph)
     if URI_PY_TYPE_MODULE_ATTR not in model.types:
