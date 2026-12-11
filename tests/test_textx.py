@@ -266,7 +266,7 @@ def test_import_provenance_rejects_distribution_purl_shared_by_different_directo
 
 @pytest.fixture
 def ros_package(tmp_path):
-    """A ROS package `example` in a fake ament index, with a model and one it imports."""
+    """ROS package `example` in a mocked ament index."""
     import sys
     from unittest.mock import patch
 
@@ -299,7 +299,7 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
         ros_package,
         "models/robot.scene",
     )
-    # The package URL normalizes the subpath: `..` cannot leave the package.
+    # `..` cannot leave the package.
     _, path = resolve_package_import("pkg:ros/example#../models/./robot.scene")
     assert path == "models/robot.scene"
 
@@ -321,7 +321,7 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
         ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
         ("pkg:generic/rdf-utils#models/textx.py", ValueError, "<import package>#<path>"),
         ("pkg:pypi/rdf-utils#rdf_utils/models/textx.py", ValueError, "use 'ros' or 'generic'"),
-        # The form package URLs replaced, named with its replacement.
+        # Old form: the error names its replacement.
         ("rdf_utils:models/textx.py", ValueError, "'pkg:generic/rdf_utils#models/textx.py'"),
         ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
     ],
@@ -349,7 +349,7 @@ def test_ros_package_import_requires_package_in_ament_index(ros_package, missing
 
     from rdf_utils.models.textx import package_import
 
-    # Without ament, e.g. no ROS environment sourced, even an installed package is not found.
+    # ament_index_python missing (ROS not sourced), or the package not indexed.
     package = "example" if missing_ament else "missing"
     modules = {"ament_index_python.packages": None} if missing_ament else {}
     with (
@@ -399,7 +399,7 @@ def test_ros_import_provenance_follows_symlink_install_to_source(ros_package, tm
     path = Path(package_import(import_uri)).resolve()
     graph, roots = Graph(), {}
     file_id = add_import_prov(graph, path, import_uri, roots=roots)
-    # A file the package's model imports by relative path, as textX loads it.
+    # Relative import from the package's model.
     sibling_id = add_import_prov(graph, source / "models/arm.scene", "arm.scene", roots=roots)
 
     purl = URIRef("pkg:ros/example@1.2.3")

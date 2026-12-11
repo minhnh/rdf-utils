@@ -25,29 +25,22 @@ from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 
 
 def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
-    """The installed package an import names, and the path of the imported file in it.
+    """Split a package import into the installed package and the file's path in it.
 
-    A package import is a package URL (ECMA-427) whose subpath is the file's path in the package,
-    with no namespace, version or qualifiers. The package URL normalizes the subpath, which drops
-    `.` and `..` segments, so an import cannot leave its package.
+    - `pkg:ros/<package>#<path>`: under the ROS package's share directory
+    - `pkg:generic/<import package>#<path>`: under the Python import package
 
-    - `pkg:ros/<package>#<path>`: a file in a ROS package, under its share directory, which the
-      ament index gives
-    - `pkg:generic/<import package>#<path>`: a file in a Python import package, found by its
-      import name however it was installed: from an index, a Git checkout or editable
+    The subpath is normalized, so `..` cannot leave the package.
 
-    An import names the package; the provenance `add_import_prov` records names its source and
-    version, e.g. `pkg:git/github.com/<org>/<repo>@<commit>` for an editable install.
+    Parameters:
+        import_uri: textX import string.
 
     Returns:
-        The package, with the directory the path is under, and the path; None for an import that
-        is not a package URL, e.g. a relative file path.
+        The package and the path; None if the import is not a `pkg:` URL.
 
     Raises:
-        ValueError: When a `pkg:` import is not a package URL of these forms.
-        FileNotFoundError: When the package is not installed: a ROS package not in the ament
-            index, e.g. because no ROS environment is sourced, or no Python import package of
-            that name installed as files.
+        ValueError: When a `pkg:` import is not one of these forms.
+        FileNotFoundError: When the package is not installed.
     """
     if not import_uri.startswith("pkg:"):
         return None
@@ -86,11 +79,11 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
 def package_import(import_uri: str) -> str:
     """Resolve a package import to the installed file; leave other imports unchanged.
 
-    Pass it to textX as an `importURI_converter`. See `resolve_package_import` for the forms.
+    Use as textX's `importURI_converter`.
 
     Raises:
-        ValueError: When a `pkg:` import is malformed, or an import has the form
-            `<import package>:<path>` that this replaced.
+        ValueError: When a `pkg:` import is malformed, or an import uses the old
+            `<package>:<path>` form.
         FileNotFoundError: When the package is not installed.
     """
     resolved = resolve_package_import(import_uri)
@@ -98,14 +91,12 @@ def package_import(import_uri: str) -> str:
         info, path = resolved
         return str(info.directory / path)
 
-    # Name the replacement for an import in the form this replaced, instead of not finding it.
     package, colon, path = import_uri.partition(":")
     if colon and package.isidentifier():
         spec = util.find_spec(package)
         if spec is not None and spec.submodule_search_locations is not None:
             raise ValueError(
-                f"Import {import_uri!r} names a Python package the old way; write "
-                f"'pkg:generic/{package}#{path}'"
+                f"Import {import_uri!r} uses the old form; use 'pkg:generic/{package}#{path}'"
             )
     return import_uri
 
@@ -166,9 +157,7 @@ def add_import_prov(
 ) -> URIRef:
     """Record a model file's relative location and hash under a directory or package root.
 
-    A package import (see `resolve_package_import`) roots the file at the installed package's
-    purl. A ROS package is also recorded as a `ros:Package`, which `resolve_location` finds again
-    in the ament index.
+    A package import is rooted at the package's purl; a ROS package is also typed `ros:Package`.
 
     Parameters:
         graph: Graph receiving provenance.
@@ -206,13 +195,7 @@ def add_import_prov(
 
 
 def _package_root(path: Path, rel_path: str, directory: Path) -> Path:
-    """The directory a package's file at `rel_path` is under, given the file's resolved path.
-
-    That is the package directory, unless the file resolves outside it: a symlink install
-    (`colcon build --symlink-install`) links each installed file to its source. The root is then
-    the source directory the file is at `rel_path` under, so files imported from it relatively
-    are found in the package too. When `path` does not end in `rel_path`, the package directory.
-    """
+    """Return the package directory, or the source directory for a `--symlink-install` file."""
     if path.is_relative_to(directory):
         return directory
     parts = PurePosixPath(rel_path).parts
