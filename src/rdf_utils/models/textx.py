@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources, util
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,20 +15,59 @@ from rdflib import Dataset, Graph, Namespace, URIRef
 from rdf_utils.models.prov import (
     capture_file_prov,
     get_py_pkg_info,
+    get_ros_pkg_info,
     load_pkg_prov,
     load_transformation_prov,
 )
+from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
+
+ROS_IMPORT_PREFIX = "ros:"
+
+
+def split_package_import(import_uri: str) -> tuple[bool, str, str] | None:
+    """Split a package import into whether it names a ROS package, the package, and the path.
+
+    `ros:<package>:<path>` names a ROS package, `<package>:<path>` a Python import package. A
+    package name must be an identifier, which every ROS package name is (REP 144).
+
+    Returns:
+        `(is_ros, package, path)`, or None for any other import, e.g. a relative file path.
+    """
+    if import_uri.startswith(ROS_IMPORT_PREFIX):
+        package, colon, path = import_uri.removeprefix(ROS_IMPORT_PREFIX).partition(":")
+        if colon and package.isidentifier():
+            return True, package, path
+    package, colon, path = import_uri.partition(":")
+    if colon and package.isidentifier():
+        return False, package, path
+    return None
 
 
 def package_import(import_uri: str) -> str:
-    """Resolve `<package>:<path>` to an installed asset; leave other imports unchanged.
+    """Resolve a package import to an installed asset; leave other imports unchanged.
+
+    - `ros:<package>:<path>`: under the ROS package's share directory, from the ament index
+    - `<package>:<path>`: under the Python import package's directory; left unchanged when no
+      such package is installed
 
     Raises:
+        FileNotFoundError: When a ROS package is not in the ament index, e.g. because no ROS
+            environment is sourced.
         NotImplementedError: When the package resources are not filesystem-backed.
     """
-    package, colon, path = import_uri.partition(":")
-    if not colon or not package.isidentifier():
+    parts = split_package_import(import_uri)
+    if parts is None:
         return import_uri
+    is_ros, package, path = parts
+
+    if is_ros:
+        directory = get_ros_pkg_info(package).directory
+        if directory is None:
+            raise FileNotFoundError(
+                f"ROS package {package!r} is not in the ament index; source the ROS workspace "
+                f"that installs it (import {import_uri!r})"
+            )
+        return str(directory / path)
 
     spec = util.find_spec(package)
     if spec is None or spec.submodule_search_locations is None:
@@ -97,6 +136,9 @@ def add_import_prov(
 ) -> URIRef:
     """Record a model file's relative location and hash under a directory or package root.
 
+    A package import (see `package_import`) roots the file at its package: a ROS package is
+    recorded as a `ros:Package`, which `resolve_location` finds again in the ament index.
+
     Parameters:
         graph: Graph receiving provenance.
         path: Resolved model file path from `iter_model_paths`.
@@ -116,21 +158,38 @@ def add_import_prov(
     path = Path(path).resolve()
 
     if import_uri is not None and package_import(import_uri) != import_uri:
-        package = import_uri.partition(":")[0]
-        info = get_py_pkg_info(package)
+        is_ros, package, rel_path = split_package_import(import_uri)
+        info = get_ros_pkg_info(package) if is_ros else get_py_pkg_info(package)
 
         directory = info.directory
         if directory is None:
             raise ValueError(f"Package {package!r} has no filesystem directory")
+        directory = _package_root(path, rel_path, directory)
 
         if roots.get(directory) != info.purl:
             if info.purl in roots.values():
                 raise ValueError(f"{info.purl} already identifies another import-package directory")
 
-            load_pkg_prov(graph, info)
+            load_pkg_prov(graph, info, additional_types=(URI_ROS_TYPE_PACKAGE,) if is_ros else ())
             roots[directory] = info.purl
 
     return capture_file_prov(graph, path, roots=roots, allow_missing=allow_missing)
+
+
+def _package_root(path: Path, rel_path: str, directory: Path) -> Path:
+    """The directory a package's file at `rel_path` is under, given the file's resolved path.
+
+    That is the package directory, unless the file resolves outside it: a symlink install
+    (`colcon build --symlink-install`) links each installed file to its source. The root is then
+    the source directory the file is at `rel_path` under, so files imported from it relatively
+    are found in the package too. When `path` does not end in `rel_path`, the package directory.
+    """
+    if path.is_relative_to(directory):
+        return directory
+    parts = PurePosixPath(rel_path).parts
+    if parts and ".." not in parts and path.parts[-len(parts) :] == parts:
+        return path.parents[len(parts) - 1]
+    return directory
 
 
 def add_model_prov(
