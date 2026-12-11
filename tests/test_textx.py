@@ -79,7 +79,7 @@ def test_inherited_namespace_follows_parent_and_rejects_other_parents():
 def test_package_import_resolves_assets_and_preserves_other_imports():
     from rdf_utils.models.textx import package_import
 
-    assert Path(package_import("rdf_utils:models/textx.py")).is_file()
+    assert Path(package_import("pkg:generic/rdf_utils#models/textx.py")).is_file()
     for uri in ("local.scene", "math:x.scene", "no_such_package_xyz:x.scene"):
         assert package_import(uri) == uri
 
@@ -126,7 +126,7 @@ def test_import_provenance_uses_replaceable_directory_roots(tmp_path):
     root.write_text("root")
     file_id = add_import_prov(graph, root, None, roots=roots)
     assert graph.value(file_id, DCTERMS.identifier) is not None
-    asset_uri = "rdf_utils:models/textx.py"
+    asset_uri = "pkg:generic/rdf_utils#models/textx.py"
     asset = Path(package_import(asset_uri))
     asset_id = add_import_prov(graph, asset, asset_uri, roots=roots)
     sibling = asset.with_name("prov.py")
@@ -247,7 +247,7 @@ def test_import_provenance_rejects_distribution_purl_shared_by_different_directo
     from rdf_utils.models.prov import get_py_pkg_info
     from rdf_utils.models.textx import add_import_prov, package_import
 
-    import_uri = "rdf_utils:models/textx.py"
+    import_uri = "pkg:generic/rdf_utils#models/textx.py"
     path = Path(package_import(import_uri))
     info = get_py_pkg_info("rdf_utils")
     graph = Graph()
@@ -288,38 +288,49 @@ def ros_package(tmp_path):
         yield share
 
 
+def test_resolve_package_import_gives_package_and_path(ros_package):
+    from rdflib import URIRef
+
+    from rdf_utils.models.textx import resolve_package_import
+
+    info, path = resolve_package_import("pkg:ros/example#models/robot.scene")
+    assert (info.purl, info.directory, path) == (
+        URIRef("pkg:ros/example@1.2.3"),
+        ros_package,
+        "models/robot.scene",
+    )
+    # The package URL normalizes the subpath: `..` cannot leave the package.
+    _, path = resolve_package_import("pkg:ros/example#../models/./robot.scene")
+    assert path == "models/robot.scene"
+
+    info, path = resolve_package_import("pkg:generic/rdf_utils#models/textx.py")
+    assert (info.name, path) == ("rdf_utils", "models/textx.py")
+    assert (info.directory / path).is_file()
+
+    for uri in ("local.scene", "models/robot.scene"):
+        assert resolve_package_import(uri) is None
+
+
 @pytest.mark.parametrize(
-    "import_uri, expected",
+    "import_uri, error, match",
     [
-        ("pkg:ros/example#models/robot.scene", (True, "example", "models/robot.scene")),
-        # The package URL normalizes the subpath: `..` cannot leave the package.
-        ("pkg:ros/example#../models/./robot.scene", (True, "example", "models/robot.scene")),
-        ("rdf_utils:models/textx.py", (False, "rdf_utils", "models/textx.py")),
-        ("local.scene", None),
-        ("models/robot.scene", None),
+        ("pkg:ros/example@1.2.3#models/robot.scene", ValueError, "no namespace, version"),
+        ("pkg:ros/example?distro=jazzy#models/robot.scene", ValueError, "no namespace, version"),
+        ("pkg:ros/group/example#models/robot.scene", ValueError, "no namespace, version"),
+        ("pkg:ros/example", ValueError, "with a subpath"),
+        ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
+        ("pkg:generic/rdf-utils#models/textx.py", ValueError, "<import package>#<path>"),
+        ("pkg:pypi/rdf-utils#rdf_utils/models/textx.py", ValueError, "use 'ros' or 'generic'"),
+        # The form package URLs replaced, named with its replacement.
+        ("rdf_utils:models/textx.py", ValueError, "'pkg:generic/rdf_utils#models/textx.py'"),
+        ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
     ],
 )
-def test_split_package_import(import_uri, expected):
-    from rdf_utils.models.textx import split_package_import
+def test_package_import_rejects_malformed_or_missing_packages(import_uri, error, match):
+    from rdf_utils.models.textx import package_import
 
-    assert split_package_import(import_uri) == expected
-
-
-@pytest.mark.parametrize(
-    "import_uri, match",
-    [
-        ("pkg:ros/example@1.2.3#models/robot.scene", "no namespace, version or qualifiers"),
-        ("pkg:ros/example?distro=jazzy#models/robot.scene", "no namespace, version or qualifiers"),
-        ("pkg:ros/group/example#models/robot.scene", "no namespace, version or qualifiers"),
-        ("pkg:ros/example", "no namespace, version or qualifiers"),
-        ("pkg:ros/#models/robot.scene", "not a package URL"),
-    ],
-)
-def test_split_package_import_rejects_malformed_ros_imports(import_uri, match):
-    from rdf_utils.models.textx import split_package_import
-
-    with pytest.raises(ValueError, match=match):
-        split_package_import(import_uri)
+    with pytest.raises(error, match=match):
+        package_import(import_uri)
 
 
 def test_ros_package_import_resolves_under_share_directory(ros_package):
