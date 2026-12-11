@@ -291,11 +291,10 @@ def ros_package(tmp_path):
 @pytest.mark.parametrize(
     "import_uri, expected",
     [
-        ("ros:example:models/robot.scene", (True, "example", "models/robot.scene")),
+        ("pkg:ros/example#models/robot.scene", (True, "example", "models/robot.scene")),
+        # The package URL normalizes the subpath: `..` cannot leave the package.
+        ("pkg:ros/example#../models/./robot.scene", (True, "example", "models/robot.scene")),
         ("rdf_utils:models/textx.py", (False, "rdf_utils", "models/textx.py")),
-        # Not a ROS package name, so `ros` is a Python package named by the other form.
-        ("ros:models/robot.scene", (False, "ros", "models/robot.scene")),
-        ("ros:my-pkg:models/robot.scene", (False, "ros", "my-pkg:models/robot.scene")),
         ("local.scene", None),
         ("models/robot.scene", None),
     ],
@@ -306,10 +305,27 @@ def test_split_package_import(import_uri, expected):
     assert split_package_import(import_uri) == expected
 
 
+@pytest.mark.parametrize(
+    "import_uri, match",
+    [
+        ("pkg:ros/example@1.2.3#models/robot.scene", "no namespace, version or qualifiers"),
+        ("pkg:ros/example?distro=jazzy#models/robot.scene", "no namespace, version or qualifiers"),
+        ("pkg:ros/group/example#models/robot.scene", "no namespace, version or qualifiers"),
+        ("pkg:ros/example", "no namespace, version or qualifiers"),
+        ("pkg:ros/#models/robot.scene", "not a package URL"),
+    ],
+)
+def test_split_package_import_rejects_malformed_ros_imports(import_uri, match):
+    from rdf_utils.models.textx import split_package_import
+
+    with pytest.raises(ValueError, match=match):
+        split_package_import(import_uri)
+
+
 def test_ros_package_import_resolves_under_share_directory(ros_package):
     from rdf_utils.models.textx import package_import
 
-    assert package_import("ros:example:models/robot.scene") == str(
+    assert package_import("pkg:ros/example#models/robot.scene") == str(
         ros_package / "models/robot.scene"
     )
     assert package_import("local.scene") == "local.scene"
@@ -329,7 +345,7 @@ def test_ros_package_import_requires_package_in_ament_index(ros_package, missing
         patch.dict(sys.modules, modules),
         pytest.raises(FileNotFoundError, match="not in the ament index"),
     ):
-        package_import(f"ros:{package}:models/robot.scene")
+        package_import(f"pkg:ros/{package}#models/robot.scene")
 
 
 def test_ros_import_provenance_roots_file_at_ros_package(ros_package):
@@ -340,7 +356,7 @@ def test_ros_import_provenance_roots_file_at_ros_package(ros_package):
     from rdf_utils.models.textx import add_import_prov, package_import
     from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 
-    import_uri = "ros:example:models/robot.scene"
+    import_uri = "pkg:ros/example#models/robot.scene"
     path = Path(package_import(import_uri))
     graph, roots = Graph(), {}
     file_id = add_import_prov(graph, path, import_uri, roots=roots)
@@ -368,7 +384,7 @@ def test_ros_import_provenance_follows_symlink_install_to_source(ros_package, tm
         installed.unlink()
         installed.symlink_to(source / "models" / name)
 
-    import_uri = "ros:example:models/robot.scene"
+    import_uri = "pkg:ros/example#models/robot.scene"
     path = Path(package_import(import_uri)).resolve()
     graph, roots = Graph(), {}
     file_id = add_import_prov(graph, path, import_uri, roots=roots)

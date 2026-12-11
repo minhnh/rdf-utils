@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
 
+from packageurl import PackageURL
 from rdflib import Dataset, Graph, Namespace, URIRef
 
 from rdf_utils.models.prov import (
@@ -21,22 +22,35 @@ from rdf_utils.models.prov import (
 )
 from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 
-ROS_IMPORT_PREFIX = "ros:"
+ROS_IMPORT_PREFIX = "pkg:ros/"
 
 
 def split_package_import(import_uri: str) -> tuple[bool, str, str] | None:
     """Split a package import into whether it names a ROS package, the package, and the path.
 
-    `ros:<package>:<path>` names a ROS package, `<package>:<path>` a Python import package. A
-    package name must be an identifier, which every ROS package name is (REP 144).
+    - `pkg:ros/<package>#<path>`: a file in a ROS package, as a package URL (ECMA-427) whose
+      subpath is the file's path in the package. The package URL normalizes the subpath, which
+      drops `.` and `..` segments, so it cannot leave the package.
+    - `<package>:<path>`: a file in a Python import package, whose name is an identifier
 
     Returns:
         `(is_ros, package, path)`, or None for any other import, e.g. a relative file path.
+
+    Raises:
+        ValueError: When a `pkg:ros/` import is not a package URL with a name and a subpath, or
+            states a namespace, version or qualifiers, which ROS imports do not use.
     """
     if import_uri.startswith(ROS_IMPORT_PREFIX):
-        package, colon, path = import_uri.removeprefix(ROS_IMPORT_PREFIX).partition(":")
-        if colon and package.isidentifier():
-            return True, package, path
+        try:
+            purl = PackageURL.from_string(import_uri)
+        except ValueError as error:
+            raise ValueError(f"ROS import {import_uri!r} is not a package URL: {error}") from error
+        if purl.namespace or purl.version or purl.qualifiers or not purl.subpath:
+            raise ValueError(
+                f"ROS import {import_uri!r} must be pkg:ros/<package>#<path>, "
+                "with no namespace, version or qualifiers"
+            )
+        return True, purl.name, purl.subpath
     package, colon, path = import_uri.partition(":")
     if colon and package.isidentifier():
         return False, package, path
@@ -46,13 +60,16 @@ def split_package_import(import_uri: str) -> tuple[bool, str, str] | None:
 def package_import(import_uri: str) -> str:
     """Resolve a package import to an installed asset; leave other imports unchanged.
 
-    - `ros:<package>:<path>`: under the ROS package's share directory, from the ament index
+    - `pkg:ros/<package>#<path>`: under the ROS package's share directory, from the ament index
     - `<package>:<path>`: under the Python import package's directory; left unchanged when no
       such package is installed
+
+    See `split_package_import` for the two forms.
 
     Raises:
         FileNotFoundError: When a ROS package is not in the ament index, e.g. because no ROS
             environment is sourced.
+        ValueError: When a ROS import is malformed; see `split_package_import`.
         NotImplementedError: When the package resources are not filesystem-backed.
     """
     parts = split_package_import(import_uri)
