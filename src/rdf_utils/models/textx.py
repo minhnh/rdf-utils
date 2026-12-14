@@ -25,18 +25,20 @@ from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 
 
 def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
-    """Split a package import into the installed package and the file's path in it.
+    """Resolve a `pkg:` import to its installed package and the imported file's relative path.
 
-    - `pkg:ros/<package>#<path>`: under the ROS package's share directory
-    - `pkg:generic/<import package>#<path>`: under the Python import package
+    - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
+    - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
 
-    The subpath is normalized, so `..` cannot leave the package.
+    The subpath is normalized, so `..` cannot leave the package; without one, the path is empty,
+    naming the package directory. Namespace, version and qualifiers are ignored.
 
     Parameters:
         import_uri: textX import string.
 
     Returns:
-        The package and the path; None if the import is not a `pkg:` URL.
+        The package and `<path>`, so the file is `info.directory / path`; None if the import is
+        not a `pkg:` URL.
 
     Raises:
         ValueError: When a `pkg:` import is not one of these forms.
@@ -48,11 +50,7 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         purl = PackageURL.from_string(import_uri)
     except ValueError as error:
         raise ValueError(f"Import {import_uri!r} is not a package URL: {error}") from error
-    if purl.namespace or purl.version or purl.qualifiers or not purl.subpath:
-        raise ValueError(
-            f"Import {import_uri!r} must be a package URL with a subpath and no namespace, "
-            "version or qualifiers"
-        )
+    subpath = purl.subpath or ""
 
     if purl.type == "ros":
         info = get_ros_pkg_info(purl.name)
@@ -61,9 +59,10 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
                 f"ROS package {purl.name!r} is not in the ament index; source the ROS workspace "
                 f"that installs it (import {import_uri!r})"
             )
-        return info, purl.subpath
+        return info, subpath
 
     if purl.type == "generic":
+        # Only a top-level import name: a dotted subpackage would get its distribution's purl.
         if not purl.name.isidentifier():
             raise ValueError(f"Import {import_uri!r} must be pkg:generic/<import package>#<path>")
         info = get_py_pkg_info(purl.name)
@@ -71,9 +70,9 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
             raise FileNotFoundError(
                 f"Python package {purl.name!r} is not installed as files (import {import_uri!r})"
             )
-        return info, purl.subpath
+        return info, subpath
 
-    raise ValueError(f"Import {import_uri!r} names a {purl.type!r} package; use 'ros' or 'generic'")
+    raise ValueError(f"Unsupported package type {purl.type!r} in import {import_uri!r}")
 
 
 def package_import(import_uri: str) -> str:
@@ -181,7 +180,11 @@ def add_import_prov(
     resolved = resolve_package_import(import_uri) if import_uri is not None else None
     if resolved is not None:
         info, rel_path = resolved
-        directory = _package_root(path, rel_path, info.directory)
+        directory = info.directory
+        # A `--symlink-install` file resolves into the source tree: root it there.
+        parts = PurePosixPath(rel_path).parts
+        if not path.is_relative_to(directory) and parts and path.parts[-len(parts) :] == parts:
+            directory = path.parents[len(parts) - 1]
 
         if roots.get(directory) != info.purl:
             if info.purl in roots.values():
@@ -192,16 +195,6 @@ def add_import_prov(
             roots[directory] = info.purl
 
     return capture_file_prov(graph, path, roots=roots, allow_missing=allow_missing)
-
-
-def _package_root(path: Path, rel_path: str, directory: Path) -> Path:
-    """Return the package directory, or the source directory for a `--symlink-install` file."""
-    if path.is_relative_to(directory):
-        return directory
-    parts = PurePosixPath(rel_path).parts
-    if parts and ".." not in parts and path.parts[-len(parts) :] == parts:
-        return path.parents[len(parts) - 1]
-    return directory
 
 
 def add_model_prov(

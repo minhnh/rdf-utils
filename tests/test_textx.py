@@ -302,6 +302,11 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
     # `..` cannot leave the package.
     _, path = resolve_package_import("pkg:ros/example#../models/./robot.scene")
     assert path == "models/robot.scene"
+    # Namespace, version and qualifiers are ignored; no subpath names the package directory.
+    _, path = resolve_package_import("pkg:ros/ns/example@9.9?distro=jazzy#models/robot.scene")
+    assert path == "models/robot.scene"
+    info, path = resolve_package_import("pkg:ros/example")
+    assert info.directory / path == ros_package
 
     info, path = resolve_package_import("pkg:generic/rdf_utils#models/textx.py")
     assert (info.name, path) == ("rdf_utils", "models/textx.py")
@@ -314,13 +319,10 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
 @pytest.mark.parametrize(
     "import_uri, error, match",
     [
-        ("pkg:ros/example@1.2.3#models/robot.scene", ValueError, "no namespace, version"),
-        ("pkg:ros/example?distro=jazzy#models/robot.scene", ValueError, "no namespace, version"),
-        ("pkg:ros/group/example#models/robot.scene", ValueError, "no namespace, version"),
-        ("pkg:ros/example", ValueError, "with a subpath"),
         ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
         ("pkg:generic/rdf-utils#models/textx.py", ValueError, "<import package>#<path>"),
-        ("pkg:pypi/rdf-utils#rdf_utils/models/textx.py", ValueError, "use 'ros' or 'generic'"),
+        ("pkg:generic/rdf_utils.models#textx.py", ValueError, "<import package>#<path>"),
+        ("pkg:pypi/rdf-utils#rdf_utils/models/textx.py", ValueError, "Unsupported package type"),
         # Old form: the error names its replacement.
         ("rdf_utils:models/textx.py", ValueError, "'pkg:generic/rdf_utils#models/textx.py'"),
         ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
