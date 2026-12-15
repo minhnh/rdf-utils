@@ -684,6 +684,18 @@ def get_pose_coords(
         )
 
 
+def is_sampled(coord: PoseCoordModel, graph: Graph) -> bool:
+    """Return whether all coordinate components requiring sampling have values in the graph."""
+    position, orientation = coord.position_coord, coord.orientation_coord
+    return (
+        URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in position.types
+        or get_coord_vectorxyz(position, graph) is not None
+    ) and (
+        URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in orientation.types
+        or get_orientation_coord_vals(orientation, graph) is not None
+    )
+
+
 def get_transform_between_frames(
     of_frame: URIRef,
     wrt_frame: URIRef,
@@ -695,7 +707,7 @@ def get_transform_between_frames(
     record_prov: bool = False,
     reverse: bool = False,
 ) -> RigidTransform | None:
-    """Get the rigid transform between two frames.
+    """Compute the transformation between two frames along a pose path.
 
     Each Pose along the path must have exactly one PoseCoordinate resolving to both a
     PositionCoordinate and an OrientationCoordinate, unless a ``coord_policy`` is given, which
@@ -715,34 +727,87 @@ def get_transform_between_frames(
             which enters it inverted
 
     Returns:
-        composed rigid transform with its translation in metres, identity for
-        the same frame, or None when no Pose path exists
+        The composed rigid transformation with translation in metres,
+        the identity transformation for identical frames, or None
+        if no pose path exists.
+
+    Raises:
+        ConstraintViolation: if a pose does not have exactly one selected
+            coordinate or requires sampling without a random generator.
     """
     path = find_pose_path(of_frame, wrt_frame, graph, reverse=reverse)
     if path is None:
         return None
 
-    result = RigidTransform.identity()
-    frame = of_frame
+    coords = []
     for pose, pose_coords in get_pose_coords(graph=graph, poses=path, coord_policy=coord_policy):
         if len(pose_coords) != 1:
             raise ConstraintViolation(
                 "geometry",
-                f"Pose {pose.id} must have one coordinate, found {len(pose.coordinate_ids)}",
+                f"Pose '{pose.id}' requires exactly one selected coordinate, "
+                f"found {len(pose_coords)}",
+            )
+        coords.append(pose_coords[0])
+    return compose_pose_coords(
+        of_frame, coords, graph, rng=rng, sample_graph=sample_graph, record_prov=record_prov
+    )
+
+
+def compose_pose_coords(
+    of_frame: URIRef,
+    coords: list[PoseCoordModel],
+    graph: Graph,
+    rng: np.random.Generator | None = None,
+    *,
+    sample_graph: Graph | None = None,
+    record_prov: bool = False,
+) -> RigidTransform:
+    """Compose the rigid transformations along a continuous pose path.
+
+    Invert the transformation of each pose traversed from its wrt frame
+    to its of frame.
+
+    Parameters:
+        of_frame: frame at the start of the path
+        coords: selected pose coordinates in path order
+        graph: RDF graph containing the coordinate values
+        rng: random generator for sampling coordinate values
+        sample_graph: graph in which to store sampled values
+        record_prov: whether to record provenance for sampling activities
+
+    Returns:
+        The composed rigid transformation with translation in metres,
+        or the identity transformation for an empty path.
+
+    Raises:
+        ConstraintViolation: if the coordinate sequence does not form
+            a continuous path starting at of_frame. Path continuity is
+            validated before reading or sampling coordinate values.
+    """
+    inversions = []
+    frame = of_frame
+    for coord in coords:
+        if coord.relation.of_id == frame:
+            frame = coord.relation.wrt_id
+            inversions.append(False)
+        elif coord.relation.wrt_id == frame:
+            frame = coord.relation.of_id
+            inversions.append(True)
+        else:
+            raise ConstraintViolation(
+                "geometry", f"Pose '{coord.relation.id}' is not connected to frame '{frame}'"
             )
 
+    result = RigidTransform.identity()
+    for coord, inverted in zip(coords, inversions, strict=True):
         transform = get_pose_coord_vals(
-            pose_coords[0],
+            coord,
             graph,
             rng=rng,
             sample_graph=sample_graph,
             record_prov=record_prov,
         )
-        if pose.of_id == frame:
-            frame = pose.wrt_id
-        else:
-            frame, transform = pose.of_id, transform.inv()
-        result = transform * result
+        result = (transform.inv() if inverted else transform) * result
 
     return result
 

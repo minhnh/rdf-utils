@@ -312,6 +312,7 @@ def find_relation_path(
     graph: Graph,
     *,
     reverse: bool = False,
+    relations: set[URIRef] | None = None,
 ) -> list[URIRef] | None:
     """Find the shortest path of typed geometry relations.
 
@@ -327,10 +328,11 @@ def find_relation_path(
         rel_type: RDF type required for each relation in the path
         graph: RDF graph containing the geometry relations
         reverse: whether the path may also follow a relation against its direction
+        relations: set of permitted relations, or None to allow all relations
 
     Returns:
-        relation URIRefs in forward order, an empty list when both entities
-        are identical, or None when no path exists
+        Relation URIs in path order, an empty list for identical entities,
+        or None if no permitted path exists.
     """
     if not all(isinstance(value, URIRef) for value in (start_entity, end_entity, rel_type)):
         raise ConstraintViolation("geometry", "path arguments must be URIRefs")
@@ -354,6 +356,8 @@ def find_relation_path(
             for next_entity, relation in next_steps:
                 if next_entity in forward_distance:
                     continue
+                if relations is not None and relation not in relations:
+                    continue
 
                 forward_distance[next_entity] = distance
                 step_toward_start[next_entity] = (current, relation)
@@ -371,6 +375,8 @@ def find_relation_path(
                 previous_steps += relation_neighbors(current, rel_type, graph, reverse=False)
             for previous_entity, relation in previous_steps:
                 if previous_entity in backward_distance:
+                    continue
+                if relations is not None and relation not in relations:
                     continue
 
                 backward_distance[previous_entity] = distance
@@ -446,7 +452,7 @@ def find_orientation_path(
 def find_pose_path(
     of_frame: URIRef, wrt_frame: URIRef, graph: Graph, *, reverse: bool = False
 ) -> list[PoseModel] | None:
-    """Find the shortest directed Pose path between two frames.
+    """Find the shortest pose path between two frames.
 
     Parameters:
         of_frame: frame at the start of the path
@@ -455,8 +461,8 @@ def find_pose_path(
         reverse: whether the path may also follow a Pose from its ``wrt`` to its ``of`` frame
 
     Returns:
-        Pose models in forward order, an empty list for the same frame, or
-        None when no path exists
+        Pose models in path order, an empty list for identical frames, or
+        None if no path exists.
     """
     path = find_relation_path(of_frame, wrt_frame, URI_GEOM_TYPE_POSE, graph, reverse=reverse)
     if path is None:

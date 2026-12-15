@@ -629,6 +629,23 @@ class GeometryTest(unittest.TestCase):
             orientation
         ]
 
+        for names, expected in (
+            (("pose-a1", "pose-a2"), ["pose-a1", "pose-a2"]),
+            (("pose-b1", "pose-b2"), ["pose-b1", "pose-b2"]),
+            (("pose-a1", "pose-b2"), None),
+            ((), None),
+        ):
+            with self.subTest(relations=names):
+                path = find_relation_path(
+                    last,
+                    first,
+                    URI_GEOM_TYPE_POSE,
+                    graph,
+                    reverse=True,
+                    relations={NS_TEST[name] for name in names},
+                )
+                assert path == (expected and [NS_TEST[name] for name in reversed(expected)])
+
     def test_translation_xyz(self):
         graph = Graph()
         first, middle, last = (
