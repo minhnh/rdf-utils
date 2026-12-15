@@ -707,7 +707,7 @@ def get_transform_between_frames(
     record_prov: bool = False,
     reverse: bool = False,
 ) -> RigidTransform | None:
-    """Compute the transformation between two frames along a pose path.
+    """Get the rigid transform between two frames.
 
     Each Pose along the path must have exactly one PoseCoordinate resolving to both a
     PositionCoordinate and an OrientationCoordinate, unless a ``coord_policy`` is given, which
@@ -727,9 +727,8 @@ def get_transform_between_frames(
             which enters it inverted
 
     Returns:
-        The composed rigid transformation with translation in metres,
-        the identity transformation for identical frames, or None
-        if no pose path exists.
+        composed rigid transform with its translation in metres, identity for
+        the same frame, or None when no Pose path exists
 
     Raises:
         ConstraintViolation: if a pose does not have exactly one selected
@@ -744,8 +743,7 @@ def get_transform_between_frames(
         if len(pose_coords) != 1:
             raise ConstraintViolation(
                 "geometry",
-                f"Pose '{pose.id}' requires exactly one selected coordinate, "
-                f"found {len(pose_coords)}",
+                f"Pose {pose.id} must have one coordinate, found {len(pose.coordinate_ids)}",
             )
         coords.append(pose_coords[0])
     return compose_pose_coords(

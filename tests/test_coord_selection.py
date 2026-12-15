@@ -257,7 +257,7 @@ class CoordSelectionTest(unittest.TestCase):
 
         with self.assertRaises(ConstraintViolation) as ctx:
             get_transform_between_frames(FRAME_A, FRAME_B, graph)
-        assert "requires exactly one selected coordinate, found 2" in str(ctx.exception)
+        assert "must have one coordinate, found 2" in str(ctx.exception)
 
         transform = get_transform_between_frames(
             FRAME_A, FRAME_B, graph, coord_policy=_last_of_policy

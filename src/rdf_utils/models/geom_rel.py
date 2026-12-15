@@ -331,8 +331,8 @@ def find_relation_path(
         relations: set of permitted relations, or None to allow all relations
 
     Returns:
-        Relation URIs in path order, an empty list for identical entities,
-        or None if no permitted path exists.
+        relation URIRefs in forward order, an empty list when both entities
+        are identical, or None when no permitted path exists
     """
     if not all(isinstance(value, URIRef) for value in (start_entity, end_entity, rel_type)):
         raise ConstraintViolation("geometry", "path arguments must be URIRefs")
@@ -452,7 +452,7 @@ def find_orientation_path(
 def find_pose_path(
     of_frame: URIRef, wrt_frame: URIRef, graph: Graph, *, reverse: bool = False
 ) -> list[PoseModel] | None:
-    """Find the shortest pose path between two frames.
+    """Find the shortest directed Pose path between two frames.
 
     Parameters:
         of_frame: frame at the start of the path
@@ -461,8 +461,8 @@ def find_pose_path(
         reverse: whether the path may also follow a Pose from its ``wrt`` to its ``of`` frame
 
     Returns:
-        Pose models in path order, an empty list for identical frames, or
-        None if no path exists.
+        Pose models in forward order, an empty list for the same frame, or
+        None when no path exists
     """
     path = find_relation_path(of_frame, wrt_frame, URI_GEOM_TYPE_POSE, graph, reverse=reverse)
     if path is None:
