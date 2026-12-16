@@ -66,9 +66,9 @@ class ComposePoseCoordsTest(unittest.TestCase):
         args = (FRAME_A, FRAME_B, URI_GEOM_TYPE_POSE, self.graph)
         for coincident in ({first: second, second: FRAME_A}, {first: second, second: first}):
             with self.subTest(coincident=coincident):
-                with self.assertRaisesRegex(ConstraintViolation, "directly to its representative"):
+                with self.assertRaisesRegex(ConstraintViolation, "without chains or cycles"):
                     find_relation_path(*args, coincident=coincident)
-                with self.assertRaisesRegex(ConstraintViolation, "directly to its representative"):
+                with self.assertRaisesRegex(ConstraintViolation, "without chains or cycles"):
                     compose_pose_coords(FRAME_A, [self.coord], self.graph, coincident=coincident)
 
         explicit = {first: FRAME_A, FRAME_A: FRAME_A}

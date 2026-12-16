@@ -773,23 +773,25 @@ def compose_pose_coords(
         rng: random generator for sampling coordinate values
         sample_graph: graph in which to store sampled values
         record_prov: whether to record provenance for sampling activities
-        coincident: maps frames to their canonical representative, as in find_relation_path.
-            The path may pass between coincident frames, related by the identity transformation
+        coincident: maps coincident geometric entities to a common geometric entity. For example,
+            given pose coordinates from A to B and C to D and the mapping `{C: B}`, their
+            transformations can be composed by treating the transformation between B and C as
+            identity. Mappings must be direct, without chains.
 
     Returns:
         The composed rigid transformation with translation in metres,
         or the identity transformation for an empty path.
 
     Raises:
-        ConstraintViolation: if the coordinate sequence does not form
-            a continuous path starting at of_frame, or coincident maps a
-            representative to another frame. Both are validated before
-            reading or sampling coordinate values.
+        ConstraintViolation: if the pose coordinates do not form a
+            continuous path starting at of_frame, or if the coincident
+            mapping contains chains or cycles. Both checks are performed
+            before reading or sampling coordinate values.
     """
     coincident = coincident or {}
     if any(coincident.get(entity, entity) != entity for entity in coincident.values()):
         raise ConstraintViolation(
-            "geometry", "coincident must map each entity directly to its representative"
+            "geometry", "coincident mappings must be direct, without chains or cycles"
         )
     inversions = []
     frame = coincident.get(of_frame, of_frame)

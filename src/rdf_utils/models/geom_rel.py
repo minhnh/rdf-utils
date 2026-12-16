@@ -330,9 +330,9 @@ def find_relation_path(
         graph: RDF graph containing the geometry relations
         reverse: whether the path may also follow a relation against its direction
         relations: set of permitted relations, or None to allow all relations
-        coincident: maps entities to their canonical representative, which is not itself mapped
-            to another entity. Entities with the same representative, and the representative,
-            coincide: the path passes between them without a relation
+        coincident: maps coincident geometric entities to a common geometric entity. For example,
+            given relations A to B and C to D and the mapping `{C: B}`, a path from A to D exists
+            without an explicit relation between B and C. Mappings must be direct, without chains.
 
     Returns:
         relation URIRefs in forward order, an empty list when both entities
@@ -343,7 +343,7 @@ def find_relation_path(
     coincident = coincident or {}
     if any(coincident.get(entity, entity) != entity for entity in coincident.values()):
         raise ConstraintViolation(
-            "geometry", "coincident must map each entity directly to its representative"
+            "geometry", "coincident mappings must be direct, without chains or cycles"
         )
     start_entity = coincident.get(start_entity, start_entity)
     end_entity = coincident.get(end_entity, end_entity)
