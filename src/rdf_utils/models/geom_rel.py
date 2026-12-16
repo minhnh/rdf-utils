@@ -312,6 +312,8 @@ def find_relation_path(
     graph: Graph,
     *,
     reverse: bool = False,
+    relations: set[URIRef] | None = None,
+    coincident: dict[URIRef, URIRef] | None = None,
 ) -> list[URIRef] | None:
     """Find the shortest path of typed geometry relations.
 
@@ -327,15 +329,30 @@ def find_relation_path(
         rel_type: RDF type required for each relation in the path
         graph: RDF graph containing the geometry relations
         reverse: whether the path may also follow a relation against its direction
+        relations: set of permitted relations, or None to allow all relations
+        coincident: maps coincident geometric entities to a common geometric entity. For example,
+            given relations A to B and C to D and the mapping `{C: B}`, a path from A to D exists
+            without an explicit relation between B and C. Mappings must be direct, without chains.
 
     Returns:
         relation URIRefs in forward order, an empty list when both entities
-        are identical, or None when no path exists
+        are identical or coincide, or None when no permitted path exists
     """
     if not all(isinstance(value, URIRef) for value in (start_entity, end_entity, rel_type)):
         raise ConstraintViolation("geometry", "path arguments must be URIRefs")
+    coincident = coincident or {}
+    if any(coincident.get(entity, entity) != entity for entity in coincident.values()):
+        raise ConstraintViolation(
+            "geometry", "coincident mappings must be direct, without chains or cycles"
+        )
+    start_entity = coincident.get(start_entity, start_entity)
+    end_entity = coincident.get(end_entity, end_entity)
     if start_entity == end_entity:
         return []
+
+    represented: dict[URIRef, set[URIRef]] = {}
+    for entity, representative in coincident.items():
+        represented.setdefault(representative, {representative}).add(entity)
 
     forward_frontier = {start_entity}
     backward_frontier = {end_entity}
@@ -348,11 +365,16 @@ def find_relation_path(
         next_forward: set[URIRef] = set()
         for current in forward_frontier:
             distance = forward_distance[current] + 1
-            next_steps = relation_neighbors(current, rel_type, graph, reverse=False)
-            if reverse:
-                next_steps += relation_neighbors(current, rel_type, graph, reverse=True)
-            for next_entity, relation in next_steps:
+            next_steps = []
+            for entity in represented.get(current, {current}):
+                next_steps += relation_neighbors(entity, rel_type, graph, reverse=False)
+                if reverse:
+                    next_steps += relation_neighbors(entity, rel_type, graph, reverse=True)
+            for neighbor, relation in next_steps:
+                next_entity = coincident.get(neighbor, neighbor)
                 if next_entity in forward_distance:
+                    continue
+                if relations is not None and relation not in relations:
                     continue
 
                 forward_distance[next_entity] = distance
@@ -366,11 +388,16 @@ def find_relation_path(
             distance = backward_distance[current] + 1
             # Walking from the end, a forward step arrives at a relation's `wrt`, so the
             # `reverse` flags are swapped.
-            previous_steps = relation_neighbors(current, rel_type, graph, reverse=True)
-            if reverse:
-                previous_steps += relation_neighbors(current, rel_type, graph, reverse=False)
-            for previous_entity, relation in previous_steps:
+            previous_steps = []
+            for entity in represented.get(current, {current}):
+                previous_steps += relation_neighbors(entity, rel_type, graph, reverse=True)
+                if reverse:
+                    previous_steps += relation_neighbors(entity, rel_type, graph, reverse=False)
+            for neighbor, relation in previous_steps:
+                previous_entity = coincident.get(neighbor, neighbor)
                 if previous_entity in backward_distance:
+                    continue
+                if relations is not None and relation not in relations:
                     continue
 
                 backward_distance[previous_entity] = distance
