@@ -28,9 +28,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
     """Resolve a `pkg:` import to its installed package and the imported file's relative path.
 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
-    - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
-    - `pkg:pypi/<distribution>#<import package>/<path>`: as `generic`, for an import package of
-      that distribution
+    - `pkg:pypi/<distribution>#<import package>/<path>`: `<path>` is relative to the directory of
+      `<import package>`, which must belong to `<distribution>`
 
     The subpath is normalized, so `..` cannot leave the package. Without a subpath, the import
     resolves to the package directory. Namespace, version and qualifiers are ignored.
@@ -43,8 +42,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         not a `pkg:` URL.
 
     Raises:
-        ValueError: When a `pkg:` import is not one of these forms, or a `pypi` import package is
-            not in its distribution.
+        ValueError: When a `pkg:` import is not one of these forms, or its import package is not
+            in its distribution.
         FileNotFoundError: When the package is not installed.
     """
     if not import_uri.startswith("pkg:"):
@@ -64,26 +63,23 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
             )
         return info, subpath
 
-    if purl.type in ("generic", "pypi"):
-        package = purl.name
-        if purl.type == "pypi":
-            # The subpath starts at the distribution root, with the import package.
-            package, _, subpath = subpath.partition("/")
-        # Only a top-level import name: a dotted subpackage would get its distribution's purl.
+    if purl.type == "pypi":
+        # The subpath starts at the distribution root, with the import package.
+        package, _, subpath = subpath.partition("/")
+        # `find_spec` would resolve a dotted name as a subpackage, rooted at the wrong directory.
         if not package.isidentifier():
-            raise ValueError(f"Import {import_uri!r} must name a top-level Python import package")
+            raise ValueError(f"Import {import_uri!r} subpath must start with an import package")
         info = get_py_pkg_info(package)
         if info.directory is None:
             raise FileNotFoundError(
                 f"Python package {package!r} is not installed as files (import {import_uri!r})"
             )
-        if purl.type == "pypi":
-            distrib = re.sub(r"[-_.]+", "-", info.distrib_name or "").lower()
-            if distrib != re.sub(r"[-_.]+", "-", purl.name).lower():
-                raise ValueError(
-                    f"Python package {package!r} is not in distribution {purl.name!r} "
-                    f"(import {import_uri!r})"
-                )
+        distrib = re.sub(r"[-_.]+", "-", info.distrib_name or "").lower()
+        if distrib != re.sub(r"[-_.]+", "-", purl.name).lower():
+            raise ValueError(
+                f"Python package {package!r} is not in distribution {purl.name!r} "
+                f"(import {import_uri!r})"
+            )
         return info, subpath
 
     raise ValueError(f"Unsupported package type {purl.type!r} in import {import_uri!r}")
@@ -118,7 +114,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
         Tuples of (path, import_uri, importer):
             path: Absolute, resolved path of the loaded model file.
             import_uri: Original textX import string, such as "lab.scene" or
-                "pkg:generic/scene_dsl#robots/kinova.ktree"; None for the root model.
+                "pkg:pypi/scene-dsl#scene_dsl/robots/kinova.ktree"; None for the root model.
             importer: Absolute path of the model containing that import;
                 None for the root model.
     """
