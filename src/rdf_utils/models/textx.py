@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Common textX model mixins and file discovery, without a textX dependency."""
 
+import re
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from importlib import util
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
@@ -29,9 +29,11 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
     - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
+    - `pkg:pypi/<distribution>#<import package>/<path>`: as `generic`, for an import package of
+      that distribution
 
-    The subpath is normalized, so `..` cannot leave the package; without one, the path is empty,
-    naming the package directory. Namespace, version and qualifiers are ignored.
+    The subpath is normalized, so `..` cannot leave the package. Without a subpath, the import
+    resolves to the package directory. Namespace, version and qualifiers are ignored.
 
     Parameters:
         import_uri: textX import string.
@@ -41,7 +43,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         not a `pkg:` URL.
 
     Raises:
-        ValueError: When a `pkg:` import is not one of these forms.
+        ValueError: When a `pkg:` import is not one of these forms, or a `pypi` import package is
+            not in its distribution.
         FileNotFoundError: When the package is not installed.
     """
     if not import_uri.startswith("pkg:"):
@@ -61,15 +64,26 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
             )
         return info, subpath
 
-    if purl.type == "generic":
+    if purl.type in ("generic", "pypi"):
+        package = purl.name
+        if purl.type == "pypi":
+            # The subpath starts at the distribution root, with the import package.
+            package, _, subpath = subpath.partition("/")
         # Only a top-level import name: a dotted subpackage would get its distribution's purl.
-        if not purl.name.isidentifier():
-            raise ValueError(f"Import {import_uri!r} must be pkg:generic/<import package>#<path>")
-        info = get_py_pkg_info(purl.name)
+        if not package.isidentifier():
+            raise ValueError(f"Import {import_uri!r} must name a top-level Python import package")
+        info = get_py_pkg_info(package)
         if info.directory is None:
             raise FileNotFoundError(
-                f"Python package {purl.name!r} is not installed as files (import {import_uri!r})"
+                f"Python package {package!r} is not installed as files (import {import_uri!r})"
             )
+        if purl.type == "pypi":
+            distrib = re.sub(r"[-_.]+", "-", info.distrib_name or "").lower()
+            if distrib != re.sub(r"[-_.]+", "-", purl.name).lower():
+                raise ValueError(
+                    f"Python package {package!r} is not in distribution {purl.name!r} "
+                    f"(import {import_uri!r})"
+                )
         return info, subpath
 
     raise ValueError(f"Unsupported package type {purl.type!r} in import {import_uri!r}")
@@ -81,23 +95,14 @@ def package_import(import_uri: str) -> str:
     Use as textX's `importURI_converter`.
 
     Raises:
-        ValueError: When a `pkg:` import is malformed, or an import uses the old
-            `<package>:<path>` form.
+        ValueError: When a `pkg:` import is malformed.
         FileNotFoundError: When the package is not installed.
     """
     resolved = resolve_package_import(import_uri)
-    if resolved is not None:
-        info, path = resolved
-        return str(info.directory / path)
-
-    package, colon, path = import_uri.partition(":")
-    if colon and package.isidentifier():
-        spec = util.find_spec(package)
-        if spec is not None and spec.submodule_search_locations is not None:
-            raise ValueError(
-                f"Import {import_uri!r} uses the old form; use 'pkg:generic/{package}#{path}'"
-            )
-    return import_uri
+    if resolved is None:
+        return import_uri
+    info, path = resolved
+    return str(info.directory / path)
 
 
 def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None]]:

@@ -312,6 +312,10 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
     assert (info.name, path) == ("rdf_utils", "models/textx.py")
     assert (info.directory / path).is_file()
 
+    # A pypi subpath starts with the distribution's import package.
+    pypi_info, path = resolve_package_import("pkg:pypi/rdf-utils#rdf_utils/models/textx.py")
+    assert (pypi_info, path) == (info, "models/textx.py")
+
     for uri in ("local.scene", "models/robot.scene"):
         assert resolve_package_import(uri) is None
 
@@ -320,11 +324,12 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
     "import_uri, error, match",
     [
         ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
-        ("pkg:generic/rdf-utils#models/textx.py", ValueError, "<import package>#<path>"),
-        ("pkg:generic/rdf_utils.models#textx.py", ValueError, "<import package>#<path>"),
-        ("pkg:pypi/rdf-utils#rdf_utils/models/textx.py", ValueError, "Unsupported package type"),
-        # Old form: the error names its replacement.
-        ("rdf_utils:models/textx.py", ValueError, "'pkg:generic/rdf_utils#models/textx.py'"),
+        ("pkg:generic/rdf-utils#models/textx.py", ValueError, "top-level Python import package"),
+        ("pkg:generic/rdf_utils.models#textx.py", ValueError, "top-level Python import package"),
+        ("pkg:pypi/rdf-utils", ValueError, "top-level Python import package"),
+        ("pkg:pypi/rdflib#rdf_utils/models/textx.py", ValueError, "not in distribution 'rdflib'"),
+        ("pkg:pypi/rdf-utils#no_such_package_xyz/x.scene", FileNotFoundError, "not installed"),
+        ("pkg:npm/rdf-utils#rdf_utils/models/textx.py", ValueError, "Unsupported package type"),
         ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
     ],
 )
