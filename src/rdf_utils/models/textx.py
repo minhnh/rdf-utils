@@ -66,7 +66,7 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
     if purl.type == "pypi":
         # The subpath starts at the distribution root, with the import package.
         package, _, subpath = subpath.partition("/")
-        # `find_spec` would resolve a dotted name as a subpackage, rooted at the wrong directory.
+        # Reject non-package names, e.g. dotted ones that `find_spec` would read as subpackages.
         if not package.isidentifier():
             raise ValueError(f"Import {import_uri!r} subpath must start with an import package")
         info = get_py_pkg_info(package)
