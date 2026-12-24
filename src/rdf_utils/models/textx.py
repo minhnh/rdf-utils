@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Common textX model mixins and file discovery, without a textX dependency."""
 
-import re
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -28,6 +27,7 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
     """Resolve a `pkg:` import to its installed package and the imported file's relative path.
 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
+    - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
     - `pkg:pypi/<distribution>#<import package>/<path>`: `<path>` is relative to the directory of
       `<import package>`, which must belong to `<distribution>`
 
@@ -42,8 +42,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         not a `pkg:` URL.
 
     Raises:
-        ValueError: When a `pkg:` import is not one of these forms, or its import package is not
-            in its distribution.
+        ValueError: When a `pkg:` import is not one of these forms, or a `pypi` import package is
+            not in its distribution.
         FileNotFoundError: When the package is not installed.
     """
     if not import_uri.startswith("pkg:"):
@@ -63,19 +63,24 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
             )
         return info, subpath
 
-    if purl.type == "pypi":
-        # The subpath starts at the distribution root, with the import package.
-        package, _, subpath = subpath.partition("/")
+    if purl.type in ("generic", "pypi"):
+        package = purl.name
+        if purl.type == "pypi":
+            # The subpath starts at the distribution root, with the import package.
+            package, _, subpath = subpath.partition("/")
         # Reject non-package names, e.g. dotted ones that `find_spec` would read as subpackages.
         if not package.isidentifier():
-            raise ValueError(f"Import {import_uri!r} subpath must start with an import package")
+            raise ValueError(f"Import {import_uri!r} must name a Python import package")
         info = get_py_pkg_info(package)
         if info.directory is None:
             raise FileNotFoundError(
                 f"Python package {package!r} is not installed as files (import {import_uri!r})"
             )
-        distrib = re.sub(r"[-_.]+", "-", info.distrib_name or "").lower()
-        if distrib != re.sub(r"[-_.]+", "-", purl.name).lower():
+        # PackageURL normalizes the installed distribution name like the import's, e.g. rdf-utils.
+        if purl.type == "pypi" and (
+            info.distrib_name is None
+            or PackageURL(type="pypi", name=info.distrib_name).name != purl.name
+        ):
             raise ValueError(
                 f"Python package {package!r} is not in distribution {purl.name!r} "
                 f"(import {import_uri!r})"
@@ -157,7 +162,8 @@ def add_import_prov(
 ) -> URIRef:
     """Record a model file's relative location and hash under a directory or package root.
 
-    A package import is rooted at the package's purl; a ROS package is also typed `ros:Package`.
+    A package import's file is recorded relative to its package directory, identified by its purl;
+    a ROS package is also typed `ros:Package`.
 
     Parameters:
         graph: Graph receiving provenance.
@@ -182,7 +188,7 @@ def add_import_prov(
     if resolved is not None:
         info, rel_path = resolved
         directory = info.directory
-        # A `--symlink-install` file resolves into the source tree: root it there.
+        # A `--symlink-install` file resolves into the source tree: record it relative to that.
         parts = PurePosixPath(rel_path).parts
         if not path.is_relative_to(directory) and parts and path.parts[-len(parts) :] == parts:
             directory = path.parents[len(parts) - 1]

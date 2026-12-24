@@ -308,10 +308,13 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
     info, path = resolve_package_import("pkg:ros/example")
     assert info.directory / path == ros_package
 
-    # A pypi subpath starts with the distribution's import package.
-    info, path = resolve_package_import("pkg:pypi/rdf-utils#rdf_utils/models/textx.py")
+    info, path = resolve_package_import("pkg:generic/rdf_utils#models/textx.py")
     assert (info.name, path) == ("rdf_utils", "models/textx.py")
     assert (info.directory / path).is_file()
+
+    # A pypi subpath starts with the distribution's import package.
+    pypi_info, path = resolve_package_import("pkg:pypi/rdf-utils#rdf_utils/models/textx.py")
+    assert (pypi_info, path) == (info, "models/textx.py")
 
     for uri in ("local.scene", "models/robot.scene"):
         assert resolve_package_import(uri) is None
@@ -321,11 +324,14 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
     "import_uri, error, match",
     [
         ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
-        ("pkg:pypi/rdf-utils#rdf_utils.models/textx.py", ValueError, "with an import package"),
-        ("pkg:pypi/rdf-utils", ValueError, "with an import package"),
+        ("pkg:generic/rdf-utils#models/textx.py", ValueError, "Python import package"),
+        ("pkg:generic/rdf_utils.models#textx.py", ValueError, "Python import package"),
+        ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
+        ("pkg:pypi/rdf-utils#rdf_utils.models/textx.py", ValueError, "Python import package"),
+        ("pkg:pypi/rdf-utils", ValueError, "Python import package"),
         ("pkg:pypi/rdflib#rdf_utils/models/textx.py", ValueError, "not in distribution 'rdflib'"),
         ("pkg:pypi/rdf-utils#no_such_package_xyz/x.scene", FileNotFoundError, "not installed"),
-        ("pkg:generic/rdf_utils#models/textx.py", ValueError, "Unsupported package type"),
+        ("pkg:npm/rdf-utils#rdf_utils/models/textx.py", ValueError, "Unsupported package type"),
     ],
 )
 def test_package_import_rejects_malformed_or_missing_packages(import_uri, error, match):
