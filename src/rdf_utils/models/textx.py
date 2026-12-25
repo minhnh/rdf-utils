@@ -28,8 +28,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
     - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
-    - `pkg:pypi/<distribution>#<path>`: `<path>` is relative to the distribution's install root,
-      as in its wheel, and must lie inside one of its top-level package folders
+    - `pkg:pypi/<distribution>#<import package>/<path>`: the subpath starts at the distribution's
+      install root, as in its wheel, so with one of its import packages
 
     The subpath is normalized, so `..` cannot leave the package. Without a subpath, a `ros` or
     `generic` import resolves to the package directory. Namespace, version and qualifiers are
@@ -76,7 +76,7 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         return info, subpath
 
     if purl.type == "pypi":
-        # The subpath starts at the distribution root, with the import package.
+        # The subpath starts at the distribution's install root, with the import package.
         package, _, subpath = subpath.partition("/")
         # Reject non-package names, e.g. dotted ones that `find_spec` would read as subpackages.
         if not package.isidentifier():
