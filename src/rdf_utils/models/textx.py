@@ -5,6 +5,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
@@ -28,8 +29,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
     - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
-    - `pkg:pypi/<distribution>#<import package>/<path>`: the subpath starts at the distribution's
-      install root, as in its wheel, so with one of its import packages
+    - `pkg:pypi/<distribution>#<import package>/<path>`: `<path>` is relative to the directory of
+      `<import package>`, e.g. `ruamel.yaml`, which must belong to `<distribution>`
 
     The subpath is normalized, so `..` cannot leave the package. Without a subpath, a `ros` or
     `generic` import resolves to the package directory. Namespace, version and qualifiers are
@@ -65,9 +66,6 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         return info, subpath
 
     if purl.type == "generic":
-        # Reject non-package names, e.g. dotted ones that `find_spec` would read as subpackages.
-        if not purl.name.isidentifier():
-            raise ValueError(f"Import {import_uri!r} must name a Python import package")
         info = get_py_pkg_info(purl.name)
         if info.directory is None:
             raise FileNotFoundError(
@@ -76,23 +74,23 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         return info, subpath
 
     if purl.type == "pypi":
-        # The subpath starts at the distribution's install root, with the import package.
+        # The subpath starts with the import package, e.g. ruamel.yaml/main.py.
         package, _, subpath = subpath.partition("/")
-        # Reject non-package names, e.g. dotted ones that `find_spec` would read as subpackages.
-        if not package.isidentifier():
+        if not package:
             raise ValueError(
-                f"Import {import_uri!r} subpath must start with a Python import package"
+                f"Import {import_uri!r} needs a subpath starting with an import package"
             )
         info = get_py_pkg_info(package)
         if info.directory is None:
             raise FileNotFoundError(
                 f"Python package {package!r} is not installed as files (import {import_uri!r})"
             )
-        # PackageURL normalizes the installed distribution name like the import's, e.g. rdf-utils.
-        if (
-            info.distrib_name is None
-            or PackageURL(type="pypi", name=info.distrib_name).name != purl.name
-        ):
+        # importlib.metadata matches a distribution however it is spelled, e.g. ruamel-yaml.
+        try:
+            in_distribution = distribution(purl.name).name == info.distrib_name
+        except PackageNotFoundError:
+            in_distribution = False
+        if not in_distribution:
             raise ValueError(
                 f"Python package {package!r} is not in distribution {purl.name!r} "
                 f"(import {import_uri!r})"
