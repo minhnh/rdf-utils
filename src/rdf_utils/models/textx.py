@@ -28,11 +28,12 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
     - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
-    - `pkg:pypi/<distribution>#<import package>/<path>`: `<path>` is relative to the directory of
-      `<import package>`, which must belong to `<distribution>`
+    - `pkg:pypi/<distribution>#<path>`: `<path>` is relative to the distribution's install root,
+      as in its wheel, and must lie inside one of its top-level package folders
 
-    The subpath is normalized, so `..` cannot leave the package. Without a subpath, the import
-    resolves to the package directory. Namespace, version and qualifiers are ignored.
+    The subpath is normalized, so `..` cannot leave the package. Without a subpath, a `ros` or
+    `generic` import resolves to the package directory. Namespace, version and qualifiers are
+    ignored.
 
     Parameters:
         import_uri: textX import string.
