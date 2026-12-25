@@ -704,14 +704,16 @@ def get_py_pkg_info(name: str) -> PackageInfo:
     from other package managers is not queried.
 
     Parameters:
-        name: Python import name, e.g. `scene_dsl`, not the distribution name `scene-dsl`.
-              Resolved to its owning distribution through installed metadata.
+        name: Python import name, e.g. `scene_dsl`, not the distribution name `scene-dsl`, or a
+              package in a namespace package, e.g. `ruamel.yaml`. Resolved to its owning
+              distribution through installed metadata.
 
     Returns:
         Package identity and metadata, with a generic identity when no distribution is found.
 
     Raises:
-        ValueError: When an import name belongs to multiple distributions.
+        ValueError: When an import name belongs to multiple distributions, or names a subpackage
+            of a regular package, e.g. `dateutil.parser`.
     """
     directory = None
     try:
@@ -720,6 +722,14 @@ def get_py_pkg_info(name: str) -> PackageInfo:
         spec = None
 
     if spec is not None and spec.submodule_search_locations is not None:
+        # A subpackage of a regular package, e.g. dateutil.parser, is not an import package; a
+        # package in a namespace package, e.g. ruamel.yaml, is: a namespace spec has no origin.
+        parent = name.rpartition(".")[0]
+        while parent:
+            parent_spec = util.find_spec(parent)
+            if parent_spec is not None and parent_spec.origin is not None:
+                raise ValueError(f"{name!r} is a subpackage of the regular package {parent!r}")
+            parent = parent.rpartition(".")[0]
         resource = resources.files(name)
         if isinstance(resource, Path):
             with resources.as_file(resource) as package_dir:

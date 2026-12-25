@@ -32,6 +32,9 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
     - `pkg:pypi/<distribution>#<import package>/<path>`: `<path>` is relative to the directory of
       `<import package>`, which must belong to `<distribution>`
 
+    An import package is dotted only inside a namespace package, e.g. `ruamel.yaml`; a subpackage
+    of a regular package, e.g. `dateutil.parser`, is rejected.
+
     The subpath is normalized, so `..` cannot leave the package. Without a subpath, a `ros` or
     `generic` import resolves to the package directory. Namespace, version and qualifiers are
     ignored.
@@ -66,9 +69,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         return info, subpath
 
     if purl.type == "generic":
-        # Dotted names are rejected: get_py_pkg_info() can't yet tell a submodule (rdf_utils.models)
-        # from a namespace package (ruamel.yaml), so namespace packages are unsupported for now.
-        if not purl.name.isidentifier():
+        # Dotted only in a namespace package (ruamel.yaml); get_py_pkg_info() rejects a submodule.
+        if not all(part.isidentifier() for part in purl.name.split(".")):
             raise ValueError(f"Import {import_uri!r} must name a Python import package")
         info = get_py_pkg_info(purl.name)
         if info.directory is None:
@@ -80,9 +82,8 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
     if purl.type == "pypi":
         # The subpath starts with the import package, e.g. dateutil/tz/tz.py.
         package, _, subpath = subpath.partition("/")
-        # Dotted names are rejected: get_py_pkg_info() can't yet tell a submodule (rdf_utils.models)
-        # from a namespace package (ruamel.yaml), so namespace packages are unsupported for now.
-        if not package.isidentifier():
+        # Dotted only in a namespace package (ruamel.yaml); get_py_pkg_info() rejects a submodule.
+        if not all(part.isidentifier() for part in package.split(".")):
             raise ValueError(
                 f"Import {import_uri!r} subpath must start with a Python import package"
             )

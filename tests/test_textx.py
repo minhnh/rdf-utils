@@ -321,14 +321,38 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
         assert resolve_package_import(uri) is None
 
 
+def test_pypi_import_resolves_package_in_namespace(tmp_path, monkeypatch):
+    """Like `pkg:pypi/ruamel-yaml#ruamel.yaml/main.py`: `ruamel` has no `__init__.py`."""
+    from rdf_utils.models.textx import resolve_package_import
+
+    package = tmp_path / "nsdemo" / "sub"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "main.py").write_text("")
+    dist_info = tmp_path / "nsdemo_sub-1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: nsdemo.sub\nVersion: 1.0\n")
+    (dist_info / "RECORD").write_text("nsdemo/sub/__init__.py,,\nnsdemo/sub/main.py,,\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    for distribution in ("nsdemo-sub", "nsdemo.sub"):
+        info, path = resolve_package_import(f"pkg:pypi/{distribution}#nsdemo.sub/main.py")
+        assert (info.directory, path) == (package.resolve(), "main.py")
+
+
 @pytest.mark.parametrize(
     "import_uri, error, match",
     [
         ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
         ("pkg:generic/rdf-utils#models/textx.py", ValueError, "Python import package"),
-        ("pkg:generic/rdf_utils.models#textx.py", ValueError, "Python import package"),
+        ("pkg:generic/rdf_utils..models#textx.py", ValueError, "Python import package"),
+        ("pkg:generic/rdf_utils.models#textx.py", ValueError, "of the regular package 'rdf_utils'"),
         ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
-        ("pkg:pypi/packageurl-python#packageurl.contrib/x.py", ValueError, "Python import package"),
+        (
+            "pkg:pypi/packageurl-python#packageurl.contrib/x.py",
+            ValueError,
+            "subpackage of the regular package 'packageurl'",
+        ),
         ("pkg:pypi/packageurl-python", ValueError, "Python import package"),
         ("pkg:pypi/packageurl#packageurl/utils.py", ValueError, "not in distribution 'packageurl'"),
         (
