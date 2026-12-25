@@ -63,21 +63,32 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
             )
         return info, subpath
 
-    if purl.type in ("generic", "pypi"):
-        package = purl.name
-        if purl.type == "pypi":
-            # The subpath starts at the distribution root, with the import package.
-            package, _, subpath = subpath.partition("/")
+    if purl.type == "generic":
+        # Reject non-package names, e.g. dotted ones that `find_spec` would read as subpackages.
+        if not purl.name.isidentifier():
+            raise ValueError(f"Import {import_uri!r} must name a Python import package")
+        info = get_py_pkg_info(purl.name)
+        if info.directory is None:
+            raise FileNotFoundError(
+                f"Python package {purl.name!r} is not installed as files (import {import_uri!r})"
+            )
+        return info, subpath
+
+    if purl.type == "pypi":
+        # The subpath starts at the distribution root, with the import package.
+        package, _, subpath = subpath.partition("/")
         # Reject non-package names, e.g. dotted ones that `find_spec` would read as subpackages.
         if not package.isidentifier():
-            raise ValueError(f"Import {import_uri!r} must name a Python import package")
+            raise ValueError(
+                f"Import {import_uri!r} subpath must start with a Python import package"
+            )
         info = get_py_pkg_info(package)
         if info.directory is None:
             raise FileNotFoundError(
                 f"Python package {package!r} is not installed as files (import {import_uri!r})"
             )
         # PackageURL normalizes the installed distribution name like the import's, e.g. rdf-utils.
-        if purl.type == "pypi" and (
+        if (
             info.distrib_name is None
             or PackageURL(type="pypi", name=info.distrib_name).name != purl.name
         ):
