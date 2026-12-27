@@ -24,7 +24,7 @@ from rdf_utils.models.prov import (
 from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 
 
-def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
+def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, str]:
     """Resolve a `pkg:` import to its installed package and the imported file's relative path.
 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
@@ -40,19 +40,19 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
     ignored.
 
     Parameters:
-        import_uri: textX import string.
+        import_uri: textX import string, or None for the root model.
 
     Returns:
-        The package and `<path>`, so the file is `info.directory / path`; None if the import is
-        not a `pkg:` URL.
+        The package and `<path>`, so the file is `info.directory / path`; `(None, "")` if the
+        import is not a `pkg:` URL.
 
     Raises:
-        ValueError: When a `pkg:` import is not one of these forms, or a `pypi` import package is
-            not in its distribution.
+        ValueError: When a `pkg:` import is not one of these forms, names a subpackage of a regular
+            package, or a `pypi` import package is not in its distribution.
         FileNotFoundError: When the package is not installed.
     """
-    if not import_uri.startswith("pkg:"):
-        return None
+    if import_uri is None or not import_uri.startswith("pkg:"):
+        return None, ""
     try:
         purl = PackageURL.from_string(import_uri)
     except ValueError as error:
@@ -69,9 +69,6 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
         return info, subpath
 
     if purl.type == "generic":
-        # Dotted only in a namespace package (ruamel.yaml); get_py_pkg_info() rejects a submodule.
-        if not all(part.isidentifier() for part in purl.name.split(".")):
-            raise ValueError(f"Import {import_uri!r} must name a Python import package")
         info = get_py_pkg_info(purl.name)
         if info.directory is None:
             raise FileNotFoundError(
@@ -82,10 +79,9 @@ def resolve_package_import(import_uri: str) -> tuple[PackageInfo, str] | None:
     if purl.type == "pypi":
         # The subpath starts with the import package, e.g. dateutil/tz/tz.py.
         package, _, subpath = subpath.partition("/")
-        # Dotted only in a namespace package (ruamel.yaml); get_py_pkg_info() rejects a submodule.
-        if not all(part.isidentifier() for part in package.split(".")):
+        if not package:
             raise ValueError(
-                f"Import {import_uri!r} subpath must start with a Python import package"
+                f"Import {import_uri!r} needs a subpath starting with an import package"
             )
         info = get_py_pkg_info(package)
         if info.directory is None:
@@ -116,10 +112,9 @@ def package_import(import_uri: str) -> str:
         ValueError: When a `pkg:` import is malformed.
         FileNotFoundError: When the package is not installed.
     """
-    resolved = resolve_package_import(import_uri)
-    if resolved is None:
+    info, path = resolve_package_import(import_uri)
+    if info is None:
         return import_uri
-    info, path = resolved
     return str(info.directory / path)
 
 
@@ -201,9 +196,8 @@ def add_import_prov(
     """
     path = Path(path).resolve()
 
-    resolved = resolve_package_import(import_uri) if import_uri is not None else None
-    if resolved is not None:
-        info, rel_path = resolved
+    info, rel_path = resolve_package_import(import_uri)
+    if info is not None:
         directory = info.directory
         # A `--symlink-install` file resolves into the source tree: record it relative to that.
         parts = PurePosixPath(rel_path).parts

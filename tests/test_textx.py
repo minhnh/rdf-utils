@@ -317,8 +317,8 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
     assert (info.name, path) == ("packageurl", "utils.py")
     assert (info.directory / path).is_file()
 
-    for uri in ("local.scene", "models/robot.scene"):
-        assert resolve_package_import(uri) is None
+    for uri in ("local.scene", "models/robot.scene", None):
+        assert resolve_package_import(uri) == (None, "")
 
 
 def test_pypi_import_resolves_package_in_namespace(tmp_path, monkeypatch):
@@ -344,8 +344,8 @@ def test_pypi_import_resolves_package_in_namespace(tmp_path, monkeypatch):
     "import_uri, error, match",
     [
         ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
-        ("pkg:generic/rdf-utils#models/textx.py", ValueError, "Python import package"),
-        ("pkg:generic/rdf_utils..models#textx.py", ValueError, "Python import package"),
+        ("pkg:generic/rdf-utils#models/textx.py", FileNotFoundError, "not installed"),
+        ("pkg:generic/rdf_utils..models#textx.py", FileNotFoundError, "not installed"),
         ("pkg:generic/rdf_utils.models#textx.py", ValueError, "of the regular package 'rdf_utils'"),
         ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
         (
@@ -353,7 +353,7 @@ def test_pypi_import_resolves_package_in_namespace(tmp_path, monkeypatch):
             ValueError,
             "subpackage of the regular package 'packageurl'",
         ),
-        ("pkg:pypi/packageurl-python", ValueError, "Python import package"),
+        ("pkg:pypi/packageurl-python", ValueError, "subpath starting with an import package"),
         ("pkg:pypi/packageurl#packageurl/utils.py", ValueError, "not in distribution 'packageurl'"),
         (
             "pkg:pypi/packageurl-python#no_such_package_xyz/x.scene",
