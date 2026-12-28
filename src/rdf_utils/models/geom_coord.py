@@ -759,7 +759,6 @@ def compose_pose_coords(
     *,
     sample_graph: Graph | None = None,
     record_prov: bool = False,
-    coincident: dict[URIRef, URIRef] | None = None,
 ) -> RigidTransform:
     """Compose the rigid transformations along a continuous pose path.
 
@@ -773,36 +772,24 @@ def compose_pose_coords(
         rng: random generator for sampling coordinate values
         sample_graph: graph in which to store sampled values
         record_prov: whether to record provenance for sampling activities
-        coincident: maps coincident geometric entities to a common geometric entity. For example,
-            given pose coordinates from A to B and C to D and the mapping `{C: B}`, their
-            transformations can be composed by treating the transformation between B and C as
-            identity. Mappings must be direct, without chains.
 
     Returns:
         The composed rigid transformation with translation in metres,
         or the identity transformation for an empty path.
 
     Raises:
-        ConstraintViolation: if the pose coordinates do not form a
-            continuous path starting at of_frame, or if the coincident
-            mapping contains chains or cycles. Both checks are performed
-            before reading or sampling coordinate values.
+        ConstraintViolation: if the coordinate sequence does not form
+            a continuous path starting at of_frame. Path continuity is
+            validated before reading or sampling coordinate values.
     """
-    coincident = coincident or {}
-    if any(coincident.get(entity, entity) != entity for entity in coincident.values()):
-        raise ConstraintViolation(
-            "geometry", "coincident mappings must be direct, without chains or cycles"
-        )
     inversions = []
-    frame = coincident.get(of_frame, of_frame)
+    frame = of_frame
     for coord in coords:
-        of_id = coincident.get(coord.relation.of_id, coord.relation.of_id)
-        wrt_id = coincident.get(coord.relation.wrt_id, coord.relation.wrt_id)
-        if of_id == frame:
-            frame = wrt_id
+        if coord.relation.of_id == frame:
+            frame = coord.relation.wrt_id
             inversions.append(False)
-        elif wrt_id == frame:
-            frame = of_id
+        elif coord.relation.wrt_id == frame:
+            frame = coord.relation.of_id
             inversions.append(True)
         else:
             raise ConstraintViolation(
