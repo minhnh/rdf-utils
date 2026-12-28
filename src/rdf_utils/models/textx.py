@@ -5,7 +5,6 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
@@ -30,14 +29,14 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
     - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
     - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
     - `pkg:pypi/<distribution>#<import package>/<path>`: `<path>` is relative to the directory of
-      `<import package>`, which must belong to `<distribution>`
+      `<import package>`
 
     An import package is dotted only inside a namespace package, e.g. `ruamel.yaml`; a subpackage
     of a regular package, e.g. `dateutil.parser`, is rejected.
 
     The subpath is normalized, so `..` cannot leave the package. Without a subpath, a `ros` or
-    `generic` import resolves to the package directory. Namespace, version and qualifiers are
-    ignored.
+    `generic` import resolves to the package directory. Namespace, version, qualifiers and the
+    `pypi` distribution name are ignored.
 
     Parameters:
         import_uri: textX import string, or None for the root model.
@@ -47,8 +46,8 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
         import is not a `pkg:` URL.
 
     Raises:
-        ValueError: When a `pkg:` import is not one of these forms, names a subpackage of a regular
-            package, or a `pypi` import package is not in its distribution.
+        ValueError: When a `pkg:` import is not one of these forms, or names a subpackage of a
+            regular package.
         FileNotFoundError: When the package is not installed.
     """
     if import_uri is None or not import_uri.startswith("pkg:"):
@@ -87,16 +86,6 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
         if info.directory is None:
             raise FileNotFoundError(
                 f"Python package {package!r} is not installed as files (import {import_uri!r})"
-            )
-        # importlib.metadata matches a distribution however it is spelled, e.g. Python_Dateutil.
-        try:
-            in_distribution = distribution(purl.name).name == info.distrib_name
-        except PackageNotFoundError:
-            in_distribution = False
-        if not in_distribution:
-            raise ValueError(
-                f"Python package {package!r} is not in distribution {purl.name!r} "
-                f"(import {import_uri!r})"
             )
         return info, subpath
 

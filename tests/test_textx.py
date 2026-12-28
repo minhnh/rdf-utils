@@ -329,15 +329,10 @@ def test_pypi_import_resolves_package_in_namespace(tmp_path, monkeypatch):
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("")
     (package / "main.py").write_text("")
-    dist_info = tmp_path / "nsdemo_sub-1.0.dist-info"
-    dist_info.mkdir()
-    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: nsdemo.sub\nVersion: 1.0\n")
-    (dist_info / "RECORD").write_text("nsdemo/sub/__init__.py,,\nnsdemo/sub/main.py,,\n")
     monkeypatch.syspath_prepend(str(tmp_path))
 
-    for distribution in ("nsdemo-sub", "nsdemo.sub"):
-        info, path = resolve_package_import(f"pkg:pypi/{distribution}#nsdemo.sub/main.py")
-        assert (info.directory, path) == (package.resolve(), "main.py")
+    info, path = resolve_package_import("pkg:pypi/nsdemo-sub#nsdemo.sub/main.py")
+    assert (info.directory, path) == (package.resolve(), "main.py")
 
 
 @pytest.mark.parametrize(
@@ -354,7 +349,6 @@ def test_pypi_import_resolves_package_in_namespace(tmp_path, monkeypatch):
             "subpackage of the regular package 'packageurl'",
         ),
         ("pkg:pypi/packageurl-python", ValueError, "subpath starting with an import package"),
-        ("pkg:pypi/packageurl#packageurl/utils.py", ValueError, "not in distribution 'packageurl'"),
         (
             "pkg:pypi/packageurl-python#no_such_package_xyz/x.scene",
             FileNotFoundError,
