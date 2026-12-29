@@ -26,13 +26,9 @@ from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, str]:
     """Resolve a `pkg:` import to its installed package and the imported file's relative path.
 
-    - `pkg:ros/<package>#<path>`: `<path>` is relative to the ROS package's share directory
-    - `pkg:generic/<import package>#<path>`: `<path>` is relative to the Python package directory
-    - `pkg:pypi/<distribution>#<import package>/<path>`: `<path>` is relative to the directory of
-      `<import package>`
-
-    An import package is dotted only inside a namespace package, e.g. `ruamel.yaml`; a subpackage
-    of a regular package, e.g. `dateutil.parser`, is rejected.
+    - `pkg:ros/<package>#<path>`: relative to the package's share directory
+    - `pkg:generic/<import package>#<path>`: relative to the import package's directory
+    - `pkg:pypi/<distribution>#<import package>/<path>`: relative to the import package's directory
 
     The subpath is normalized, so `..` cannot leave the package. Without a subpath, a `ros` or
     `generic` import resolves to the package directory. Namespace, version, qualifiers and the
@@ -47,7 +43,7 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
 
     Raises:
         ValueError: When a `pkg:` import is not one of these forms, or names a subpackage of a
-            regular package.
+            regular package, e.g. `dateutil.parser`.
         FileNotFoundError: When the package is not installed.
     """
     if import_uri is None or not import_uri.startswith("pkg:"):
@@ -93,12 +89,12 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
 
 
 def package_import(import_uri: str) -> str:
-    """Resolve a package import to the installed file; leave other imports unchanged.
+    """Resolve a `pkg:` import to the installed file; leave other imports unchanged.
 
     Use as textX's `importURI_converter`.
 
     Raises:
-        ValueError: When a `pkg:` import is malformed.
+        ValueError: When a `pkg:` import is invalid; see `resolve_package_import`.
         FileNotFoundError: When the package is not installed.
     """
     info, path = resolve_package_import(import_uri)
@@ -163,8 +159,7 @@ def add_import_prov(
 ) -> URIRef:
     """Record a model file's relative location and hash under a directory or package root.
 
-    A package import's file is recorded relative to its package directory, identified by its purl;
-    a ROS package is also typed `ros:Package`.
+    A `pkg:` import is recorded under its package's PURL; a ROS package is also typed `ros:Package`.
 
     Parameters:
         graph: Graph receiving provenance.
@@ -180,15 +175,16 @@ def add_import_prov(
         FileNotFoundError: When a source file is missing during hashing and allow_missing is False,
             or an imported package is not installed.
         OSError: When a source file cannot be read.
-        ValueError: When a package import is malformed, or its package's PURL already identifies
-            another import-package directory.
+        ValueError: When a `pkg:` import is invalid, or its package's PURL already identifies
+            another directory.
     """
     path = Path(path).resolve()
 
     info, rel_path = resolve_package_import(import_uri)
     if info is not None:
         directory = info.directory
-        # A `--symlink-install` file resolves into the source tree: record it relative to that.
+        # A `--symlink-install` file resolves into the source tree, so record it relative to the
+        # source package.
         parts = PurePosixPath(rel_path).parts
         if not path.is_relative_to(directory) and parts and path.parts[-len(parts) :] == parts:
             directory = path.parents[len(parts) - 1]
