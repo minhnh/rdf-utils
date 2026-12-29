@@ -352,7 +352,9 @@ def test_package_import_rejects_malformed_or_missing_packages(import_uri, error,
         package_import(import_uri)
 
 
-def test_ros_import_provenance_roots_file_at_ros_package(ros_package):
+@pytest.mark.parametrize("symlink_install", [False, True])
+def test_ros_import_provenance_roots_files_at_ros_package(ros_package, tmp_path, symlink_install):
+    """With `colcon build --symlink-install`, each installed file links to its source."""
     from rdflib import RDF, Graph, URIRef
     from rdflib.namespace import PROV
 
@@ -360,43 +362,26 @@ def test_ros_import_provenance_roots_file_at_ros_package(ros_package):
     from rdf_utils.models.textx import add_import_prov, package_import
     from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 
-    import_uri = "pkg:ros/example#models/robot.scene"
-    path = Path(package_import(import_uri))
-    graph, roots = Graph(), {}
-    file_id = add_import_prov(graph, path, import_uri, roots=roots)
-
-    purl = URIRef("pkg:ros/example@1.2.3")
-    assert roots == {ros_package: purl}
-    assert (purl, RDF.type, URI_ROS_TYPE_PACKAGE) in graph
-    assert graph.value(graph.value(file_id, PROV.atLocation), PROV.atLocation) == purl
-    assert get_file_path(graph, file_id, check_hash=True) == path
-
-
-def test_ros_import_provenance_follows_symlink_install_to_source(ros_package, tmp_path):
-    """`colcon build --symlink-install` links each installed file to its source."""
-    from rdflib import Graph, URIRef
-    from rdflib.namespace import PROV
-
-    from rdf_utils.models.prov import get_file_path
-    from rdf_utils.models.textx import add_import_prov, package_import
-
-    source = tmp_path / "src/example"
-    (source / "models").mkdir(parents=True)
-    for name in ("robot.scene", "arm.scene"):
-        (source / "models" / name).write_text(name)
-        installed = ros_package / "models" / name
-        installed.unlink()
-        installed.symlink_to(source / "models" / name)
+    root = ros_package
+    if symlink_install:
+        root = tmp_path / "src/example"
+        (root / "models").mkdir(parents=True)
+        for name in ("robot.scene", "arm.scene"):
+            (root / "models" / name).write_text(name)
+            installed = ros_package / "models" / name
+            installed.unlink()
+            installed.symlink_to(root / "models" / name)
 
     import_uri = "pkg:ros/example#models/robot.scene"
     path = Path(package_import(import_uri)).resolve()
     graph, roots = Graph(), {}
     file_id = add_import_prov(graph, path, import_uri, roots=roots)
     # Relative import from the package's model.
-    sibling_id = add_import_prov(graph, source / "models/arm.scene", "arm.scene", roots=roots)
+    sibling_id = add_import_prov(graph, root / "models/arm.scene", "arm.scene", roots=roots)
 
     purl = URIRef("pkg:ros/example@1.2.3")
-    assert roots == {source: purl}
+    assert roots == {root: purl}
+    assert (purl, RDF.type, URI_ROS_TYPE_PACKAGE) in graph
     for entity, name in ((file_id, "robot.scene"), (sibling_id, "arm.scene")):
         assert graph.value(graph.value(entity, PROV.atLocation), PROV.atLocation) == purl
-        assert get_file_path(graph, entity) == ros_package / "models" / name
+        assert get_file_path(graph, entity, check_hash=True) == ros_package / "models" / name
