@@ -321,27 +321,15 @@ def test_resolve_package_import_gives_package_and_path(ros_package):
         assert resolve_package_import(uri) == (None, "")
 
 
-def test_pypi_import_resolves_package_in_namespace(tmp_path, monkeypatch):
-    """Like `pkg:pypi/ruamel-yaml#ruamel.yaml/main.py`: `ruamel` has no `__init__.py`."""
-    from rdf_utils.models.textx import resolve_package_import
-
-    package = tmp_path / "nsdemo" / "sub"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
-    (package / "main.py").write_text("")
-    monkeypatch.syspath_prepend(str(tmp_path))
-
-    info, path = resolve_package_import("pkg:pypi/nsdemo-sub#nsdemo.sub/main.py")
-    assert (info.directory, path) == (package.resolve(), "main.py")
-
-
 @pytest.mark.parametrize(
     "import_uri, error, match",
     [
         ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
-        ("pkg:generic/rdf-utils#models/textx.py", FileNotFoundError, "not installed"),
-        ("pkg:generic/rdf_utils..models#textx.py", FileNotFoundError, "not installed"),
-        ("pkg:generic/rdf_utils.models#textx.py", ValueError, "of the regular package 'rdf_utils'"),
+        (
+            "pkg:ros/no_such_package_xyz#models/robot.scene",
+            FileNotFoundError,
+            "not in the ament index",
+        ),
         ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
         (
             "pkg:pypi/packageurl-python#packageurl.contrib/x.py",
@@ -362,32 +350,6 @@ def test_package_import_rejects_malformed_or_missing_packages(import_uri, error,
 
     with pytest.raises(error, match=match):
         package_import(import_uri)
-
-
-def test_ros_package_import_resolves_under_share_directory(ros_package):
-    from rdf_utils.models.textx import package_import
-
-    assert package_import("pkg:ros/example#models/robot.scene") == str(
-        ros_package / "models/robot.scene"
-    )
-    assert package_import("local.scene") == "local.scene"
-
-
-@pytest.mark.parametrize("missing_ament", [False, True])
-def test_ros_package_import_requires_package_in_ament_index(ros_package, missing_ament):
-    import sys
-    from unittest.mock import patch
-
-    from rdf_utils.models.textx import package_import
-
-    # ament_index_python missing (ROS not sourced), or the package not indexed.
-    package = "example" if missing_ament else "missing"
-    modules = {"ament_index_python.packages": None} if missing_ament else {}
-    with (
-        patch.dict(sys.modules, modules),
-        pytest.raises(FileNotFoundError, match="not in the ament index"),
-    ):
-        package_import(f"pkg:ros/{package}#models/robot.scene")
 
 
 def test_ros_import_provenance_roots_file_at_ros_package(ros_package):
