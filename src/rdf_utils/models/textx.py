@@ -3,7 +3,7 @@
 
 from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -26,7 +26,8 @@ from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, str]:
     """Resolve a `pkg:` import to its installed package and the imported file's relative path.
 
-    - `pkg:ros/<package>#<path>`: relative to the package's share directory
+    - `pkg:ros/<package>#<path>`: relative to the package's share directory, or its source
+      directory with `colcon build --symlink-install`
     - `pkg:generic/<import package>#<path>`: relative to the import package's directory
     - `pkg:pypi/<distribution>#<import package>/<path>`: relative to the import package's directory
 
@@ -61,6 +62,12 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
                 f"ROS package {purl.name!r} is not in the ament index; source the ROS workspace "
                 f"that installs it (import {import_uri!r})"
             )
+        # `colcon build --symlink-install` installs symlinks to the source files, e.g.
+        # share/example/models/robot.scene -> src/example/models/robot.scene: use src/example.
+        file = (info.directory / subpath).resolve()
+        parts = PurePosixPath(subpath).parts
+        if not file.is_relative_to(info.directory) and file.parts[-len(parts) :] == parts:
+            info = replace(info, directory=file.parents[len(parts) - 1])
         return info, subpath
 
     if purl.type == "generic":
@@ -180,22 +187,14 @@ def add_import_prov(
     """
     path = Path(path).resolve()
 
-    info, rel_path = resolve_package_import(import_uri)
-    if info is not None:
-        directory = info.directory
-        # A `--symlink-install` file resolves into the source tree, so record it relative to the
-        # source package.
-        parts = PurePosixPath(rel_path).parts
-        if not path.is_relative_to(directory) and parts and path.parts[-len(parts) :] == parts:
-            directory = path.parents[len(parts) - 1]
+    info, _ = resolve_package_import(import_uri)
+    if info is not None and roots.get(info.directory) != info.purl:
+        if info.purl in roots.values():
+            raise ValueError(f"{info.purl} already identifies another import-package directory")
 
-        if roots.get(directory) != info.purl:
-            if info.purl in roots.values():
-                raise ValueError(f"{info.purl} already identifies another import-package directory")
-
-            is_ros = info.purl.startswith("pkg:ros/")
-            load_pkg_prov(graph, info, additional_types=(URI_ROS_TYPE_PACKAGE,) if is_ros else ())
-            roots[directory] = info.purl
+        is_ros = info.purl.startswith("pkg:ros/")
+        load_pkg_prov(graph, info, additional_types=(URI_ROS_TYPE_PACKAGE,) if is_ros else ())
+        roots[info.directory] = info.purl
 
     return capture_file_prov(graph, path, roots=roots, allow_missing=allow_missing)
 
