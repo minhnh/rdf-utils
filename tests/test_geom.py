@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 from rdflib import RDF, BNode, Graph, Literal, Namespace, URIRef
 from scipy.spatial.transform import Rotation
+from test_coord_selection import _add_coord, _base_graph
 
 from rdf_utils.collection import add_literal_list_pred
 from rdf_utils.constraints import ConstraintViolation, check_shacl_constraints
@@ -24,6 +25,8 @@ from rdf_utils.models.geom_coord import (
     get_rotation_between_frames,
     get_transform_between_frames,
     get_translation_between_points,
+    is_sampled,
+    set_coord_vectorxyz,
     set_orientation_coord,
 )
 from rdf_utils.models.geom_rel import (
@@ -781,6 +784,23 @@ class GeometryTest(unittest.TestCase):
 
 
 class SamplingEvidenceTest(unittest.TestCase):
+    def test_sampling_status_of_pose_components(self):
+        graph = _base_graph()
+        pose_coord, position, orientation = _add_coord(graph, "coord")
+        for component in (position, orientation):
+            graph.add((component, RDF.type, URI_DISTRIB_TYPE_SAMPLED_QUANTITY))
+        coord = PoseCoordModel(pose_coord, graph)
+
+        assert is_sampled(coord, graph)
+        for component, predicates in (
+            (position, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z)),
+            (orientation, (URI_GEOM_PRED_X, URI_GEOM_PRED_Y, URI_GEOM_PRED_Z, URI_GEOM_PRED_W)),
+        ):
+            for predicate in predicates:
+                graph.remove((component, predicate, None))
+            assert not is_sampled(coord, graph)
+            set_coord_vectorxyz(coord.position_coord, (1.0, 2.0, 3.0), graph)
+
     def test_xyz_cache_and_optional_provenance(self):
         from types import SimpleNamespace
 
