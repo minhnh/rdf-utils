@@ -656,11 +656,11 @@ def get_rotation_between_frames(
 
 def get_pose_coords(
     graph: Graph,
-    poses: list[PoseModel],
+    path: list[tuple[PoseModel, bool]],
     *,
     coord_policy: CoordPolicyProtocol | None = None,
-) -> Generator[tuple[PoseModel, list[PoseCoordModel]], None, None]:
-    """Yield each Pose relation with its PoseCoordinate models.
+) -> Generator[tuple[PoseModel, bool, list[PoseCoordModel]], None, None]:
+    """Yield each Pose relation of a path with its PoseCoordinate models.
 
     A Pose sampled by several coordinates yields all of them, unless a ``coord_policy`` or a
     graph-declared evaluator on the Pose selects a subset; the policy is then
@@ -668,15 +668,17 @@ def get_pose_coords(
 
     Parameters:
         graph: RDF graph containing the coordinates
-        poses: Pose relations whose coordinates to load
+        path: Pose relations whose coordinates to load, each with whether it is inverted,
+            as ``find_pose_path`` returns
         coord_policy: selects coordinates of a Pose sampled by several
 
     Yields:
-        each Pose relation paired with its loaded coordinates
+        each Pose relation, whether it is inverted, and its loaded coordinates
     """
-    for pose in poses:
+    for pose, inverted in path:
         yield (
             pose,
+            inverted,
             [
                 PoseCoordModel(coord_id=cid, graph=graph, pose=pose, coord_policy=coord_policy)
                 for cid in select_coords(pose, graph, coord_policy)
@@ -739,35 +741,31 @@ def get_transform_between_frames(
         return None
 
     coords = []
-    for pose, pose_coords in get_pose_coords(graph=graph, poses=path, coord_policy=coord_policy):
+    for pose, inverted, pose_coords in get_pose_coords(graph, path, coord_policy=coord_policy):
         if len(pose_coords) != 1:
             raise ConstraintViolation(
                 "geometry",
                 f"Pose {pose.id} must have one coordinate, found {len(pose.coordinate_ids)}",
             )
-        coords.append(pose_coords[0])
+        coords.append((pose_coords[0], inverted))
     return compose_pose_coords(
-        of_frame, coords, graph, rng=rng, sample_graph=sample_graph, record_prov=record_prov
+        coords, graph, rng=rng, sample_graph=sample_graph, record_prov=record_prov
     )
 
 
 def compose_pose_coords(
-    of_frame: URIRef,
-    coords: list[PoseCoordModel],
+    coords: list[tuple[PoseCoordModel, bool]],
     graph: Graph,
     rng: np.random.Generator | None = None,
     *,
     sample_graph: Graph | None = None,
     record_prov: bool = False,
 ) -> RigidTransform:
-    """Compose the rigid transformations along a continuous pose path.
-
-    Invert the transformation of each pose traversed from its wrt frame
-    to its of frame.
+    """Compose the rigid transformations along a pose path.
 
     Parameters:
-        of_frame: frame at the start of the path
-        coords: selected pose coordinates in path order
+        coords: selected pose coordinates in path order, each with whether its pose is
+            inverted
         graph: RDF graph containing the coordinate values
         rng: random generator for sampling coordinate values
         sample_graph: graph in which to store sampled values
@@ -776,28 +774,9 @@ def compose_pose_coords(
     Returns:
         The composed rigid transformation with translation in metres,
         or the identity transformation for an empty path.
-
-    Raises:
-        ConstraintViolation: if the coordinate sequence does not form
-            a continuous path starting at of_frame. Path continuity is
-            validated before reading or sampling coordinate values.
     """
-    inversions = []
-    frame = of_frame
-    for coord in coords:
-        if coord.relation.of_id == frame:
-            frame = coord.relation.wrt_id
-            inversions.append(False)
-        elif coord.relation.wrt_id == frame:
-            frame = coord.relation.of_id
-            inversions.append(True)
-        else:
-            raise ConstraintViolation(
-                "geometry", f"Pose '{coord.relation.id}' is not connected to frame '{frame}'"
-            )
-
     result = RigidTransform.identity()
-    for coord, inverted in zip(coords, inversions, strict=True):
+    for coord, inverted in coords:
         transform = get_pose_coord_vals(
             coord,
             graph,

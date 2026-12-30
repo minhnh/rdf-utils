@@ -581,13 +581,21 @@ class GeometryTest(unittest.TestCase):
                     graph.add((relation, URI_GEOM_PRED_WRT, wrt_entity))
 
                 expected = [relation_1, relation_2]
-                assert find_relation_path(first, last, relation_type, graph) == expected
+                assert find_relation_path(first, last, relation_type, graph) == [
+                    (relation_1, False),
+                    (relation_2, False),
+                ]
+                assert find_relation_path(last, first, relation_type, graph, reverse=True) == [
+                    (relation_2, True),
+                    (relation_1, True),
+                ]
                 wrapped_path = wrapper(first, last, graph)
-                if relation_type in (
-                    URI_GEOM_TYPE_POSITION,
-                    URI_GEOM_TYPE_ORIENT,
-                    URI_GEOM_TYPE_POSE,
-                ):
+                if relation_type == URI_GEOM_TYPE_POSE:
+                    assert [(pose.id, inverted) for pose, inverted in wrapped_path] == [
+                        (relation_1, False),
+                        (relation_2, False),
+                    ]
+                elif relation_type in (URI_GEOM_TYPE_POSITION, URI_GEOM_TYPE_ORIENT):
                     assert [relation.id for relation in wrapped_path] == expected
                 else:
                     assert wrapped_path == expected
@@ -621,7 +629,7 @@ class GeometryTest(unittest.TestCase):
         graph.add((orientation, URI_GEOM_PRED_OF, first))
         graph.add((orientation, URI_GEOM_PRED_WRT, last))
 
-        assert [relation.id for relation in find_pose_path(first, last, graph)] in (
+        assert [pose.id for pose, _ in find_pose_path(first, last, graph)] in (
             [NS_TEST["pose-a1"], NS_TEST["pose-a2"]],
             [NS_TEST["pose-b1"], NS_TEST["pose-b2"]],
         )

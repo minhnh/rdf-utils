@@ -312,14 +312,13 @@ def find_relation_path(
     graph: Graph,
     *,
     reverse: bool = False,
-) -> list[URIRef] | None:
+) -> list[tuple[URIRef, bool]] | None:
     """Find the shortest path of typed geometry relations.
 
     Uses a geometry-specific bidirectional breadth-first search over
     relations with one ``of`` and one ``wrt`` URIRef. The path is directed, from each
     relation's ``of`` to its ``wrt`` entity, unless ``reverse`` lets it also take a relation
-    from its ``wrt`` to its ``of`` entity; a caller tells which way a step went by the entity
-    it reached the relation from.
+    from its ``wrt`` to its ``of`` entity.
 
     Parameters:
         start_entity: entity at the start of the path
@@ -329,8 +328,9 @@ def find_relation_path(
         reverse: whether the path may also follow a relation against its direction
 
     Returns:
-        relation URIRefs in forward order, an empty list when both entities
-        are identical, or None when no path exists
+        relation URIRefs in forward order, each with whether it is inverted, taken from its
+        ``wrt`` to its ``of`` entity; an empty list when both entities are identical, or
+        None when no path exists
     """
     if not all(isinstance(value, URIRef) for value in (start_entity, end_entity, rel_type)):
         raise ConstraintViolation("geometry", "path arguments must be URIRefs")
@@ -341,41 +341,44 @@ def find_relation_path(
     backward_frontier = {end_entity}
     forward_distance = {start_entity: 0}
     backward_distance = {end_entity: 0}
-    step_toward_start: dict[URIRef, tuple[URIRef, URIRef]] = {}
-    step_toward_end: dict[URIRef, tuple[URIRef, URIRef]] = {}
+    step_toward_start: dict[URIRef, tuple[URIRef, URIRef, bool]] = {}
+    step_toward_end: dict[URIRef, tuple[URIRef, URIRef, bool]] = {}
+    allowed_inversions = [False]
+    if reverse:
+        allowed_inversions.append(True)
 
     while forward_frontier and backward_frontier:
         next_forward: set[URIRef] = set()
         for current in forward_frontier:
             distance = forward_distance[current] + 1
-            next_steps = relation_neighbors(current, rel_type, graph, reverse=False)
-            if reverse:
-                next_steps += relation_neighbors(current, rel_type, graph, reverse=True)
-            for next_entity, relation in next_steps:
-                if next_entity in forward_distance:
-                    continue
+            for inverted in allowed_inversions:
+                for next_entity, relation in relation_neighbors(
+                    current, rel_type, graph, reverse=inverted
+                ):
+                    if next_entity in forward_distance:
+                        continue
 
-                forward_distance[next_entity] = distance
-                step_toward_start[next_entity] = (current, relation)
-                next_forward.add(next_entity)
+                    forward_distance[next_entity] = distance
+                    step_toward_start[next_entity] = (current, relation, inverted)
+                    next_forward.add(next_entity)
 
         forward_frontier = next_forward
 
         next_backward: set[URIRef] = set()
         for current in backward_frontier:
             distance = backward_distance[current] + 1
-            # Walking from the end, a forward step arrives at a relation's `wrt`, so the
-            # `reverse` flags are swapped.
-            previous_steps = relation_neighbors(current, rel_type, graph, reverse=True)
-            if reverse:
-                previous_steps += relation_neighbors(current, rel_type, graph, reverse=False)
-            for previous_entity, relation in previous_steps:
-                if previous_entity in backward_distance:
-                    continue
+            for inverted in allowed_inversions:
+                # Walking from the end, a forward step arrives at a relation's `wrt`, so the
+                # neighbors are looked up the other way round.
+                for previous_entity, relation in relation_neighbors(
+                    current, rel_type, graph, reverse=not inverted
+                ):
+                    if previous_entity in backward_distance:
+                        continue
 
-                backward_distance[previous_entity] = distance
-                step_toward_end[previous_entity] = (current, relation)
-                next_backward.add(previous_entity)
+                    backward_distance[previous_entity] = distance
+                    step_toward_end[previous_entity] = (current, relation, inverted)
+                    next_backward.add(previous_entity)
 
         backward_frontier = next_backward
 
@@ -391,13 +394,13 @@ def find_relation_path(
         path = []
         current = meeting
         while current != start_entity:
-            current, relation = step_toward_start[current]
-            path.append(relation)
+            current, relation, inverted = step_toward_start[current]
+            path.append((relation, inverted))
         path.reverse()
         current = meeting
         while current != end_entity:
-            current, relation = step_toward_end[current]
-            path.append(relation)
+            current, relation, inverted = step_toward_end[current]
+            path.append((relation, inverted))
         return path
 
     return None
@@ -420,7 +423,7 @@ def find_position_path(
     path = find_relation_path(of_point, wrt_point, URI_GEOM_TYPE_POSITION, graph)
     if path is None:
         return None
-    return [PositionModel(position_id=position_id, graph=graph) for position_id in path]
+    return [PositionModel(position_id=position_id, graph=graph) for position_id, _ in path]
 
 
 def find_orientation_path(
@@ -440,12 +443,12 @@ def find_orientation_path(
     path = find_relation_path(of_frame, wrt_frame, URI_GEOM_TYPE_ORIENT, graph)
     if path is None:
         return None
-    return [OrientationModel(orn_id=orientation_id, graph=graph) for orientation_id in path]
+    return [OrientationModel(orn_id=orientation_id, graph=graph) for orientation_id, _ in path]
 
 
 def find_pose_path(
     of_frame: URIRef, wrt_frame: URIRef, graph: Graph, *, reverse: bool = False
-) -> list[PoseModel] | None:
+) -> list[tuple[PoseModel, bool]] | None:
     """Find the shortest directed Pose path between two frames.
 
     Parameters:
@@ -455,13 +458,14 @@ def find_pose_path(
         reverse: whether the path may also follow a Pose from its ``wrt`` to its ``of`` frame
 
     Returns:
-        Pose models in forward order, an empty list for the same frame, or
-        None when no path exists
+        Pose models in forward order, each with whether it is inverted, taken from its
+        ``wrt`` to its ``of`` frame; an empty list for the same frame, or None when no
+        path exists
     """
     path = find_relation_path(of_frame, wrt_frame, URI_GEOM_TYPE_POSE, graph, reverse=reverse)
     if path is None:
         return None
-    return [PoseModel(pose_id=pose_id, graph=graph) for pose_id in path]
+    return [(PoseModel(pose_id=pose_id, graph=graph), inverted) for pose_id, inverted in path]
 
 
 def find_velocity_twist_path(
@@ -481,7 +485,10 @@ def find_velocity_twist_path(
         VelocityTwist URIRefs in forward order, an empty list for the same
         SimplicialComplex, or None when no path exists
     """
-    return find_relation_path(of_complex, wrt_complex, URI_GEOM_TYPE_VELOCITY_TWIST, graph)
+    path = find_relation_path(of_complex, wrt_complex, URI_GEOM_TYPE_VELOCITY_TWIST, graph)
+    if path is None:
+        return None
+    return [twist_id for twist_id, _ in path]
 
 
 def find_acceleration_twist_path(
@@ -501,4 +508,7 @@ def find_acceleration_twist_path(
         AccelerationTwist URIRefs in forward order, an empty list for the same
         SimplicialComplex, or None when no path exists
     """
-    return find_relation_path(of_complex, wrt_complex, URI_GEOM_TYPE_ACCEL_TWIST, graph)
+    path = find_relation_path(of_complex, wrt_complex, URI_GEOM_TYPE_ACCEL_TWIST, graph)
+    if path is None:
+        return None
+    return [twist_id for twist_id, _ in path]

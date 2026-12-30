@@ -1,12 +1,10 @@
 # SPDX-License-Identifier:  MPL-2.0
 import unittest
-from types import SimpleNamespace
 
 import numpy as np
 from rdflib import RDF
-from test_coord_selection import FRAME_A, FRAME_B, NS, _add_coord, _base_graph
+from test_coord_selection import _add_coord, _base_graph
 
-from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.geom_coord import (
     PoseCoordModel,
     compose_pose_coords,
@@ -31,19 +29,9 @@ class ComposePoseCoordsTest(unittest.TestCase):
         self.coord = PoseCoordModel(pose_coord, self.graph)
 
     def test_reverse_pose_composition(self):
-        for frame, translation in ((FRAME_A, (1, 2, 3)), (FRAME_B, (-1, -2, -3))):
-            transform = compose_pose_coords(frame, [self.coord], self.graph)
+        for inverted, translation in ((False, (1, 2, 3)), (True, (-1, -2, -3))):
+            transform = compose_pose_coords([(self.coord, inverted)], self.graph)
             assert np.allclose(transform.translation, translation)
-
-    def test_disconnected_path_rejected_before_reading_values(self):
-        self.graph.remove((self.position, URI_GEOM_PRED_X, None))
-        relation = SimpleNamespace(id=NS["c-in-d"], of_id=NS["c"], wrt_id=NS["d"])
-        with self.assertRaisesRegex(
-            ConstraintViolation, "c-in-d' is not connected to frame '.*-b'"
-        ):
-            compose_pose_coords(
-                FRAME_A, [self.coord, SimpleNamespace(relation=relation)], self.graph
-            )
 
     def test_sampling_status_of_pose_components(self):
         assert is_sampled(self.coord, self.graph)
