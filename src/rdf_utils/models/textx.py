@@ -62,12 +62,15 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
                 f"ROS package {purl.name!r} is not in the ament index; source the ROS workspace "
                 f"that installs it (import {import_uri!r})"
             )
-        # `colcon build --symlink-install` installs symlinks to the source files, e.g.
-        # share/example/models/robot.scene -> src/example/models/robot.scene: use src/example.
-        file = (info.directory / subpath).resolve()
-        parts = PurePosixPath(subpath).parts
-        if not file.is_relative_to(info.directory) and file.parts[-len(parts) :] == parts:
-            info = replace(info, directory=file.parents[len(parts) - 1])
+        # `colcon build --symlink-install` installs each file as a symlink to the source file, e.g.
+        # share/example/models/robot.scene -> src/example/models/robot.scene. Here src/example is
+        # the package directory.
+        installed = info.directory / subpath
+        if installed.is_symlink():
+            source = installed.resolve()
+            directory = source.parents[len(PurePosixPath(subpath).parts) - 1]
+            if directory / subpath == source:
+                info = replace(info, directory=directory)
         return info, subpath
 
     if purl.type == "generic":
