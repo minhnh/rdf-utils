@@ -312,7 +312,6 @@ def find_relation_path(
     graph: Graph,
     *,
     reverse: bool = False,
-    relations: set[URIRef] | None = None,
 ) -> list[URIRef] | None:
     """Find the shortest path of typed geometry relations.
 
@@ -328,11 +327,10 @@ def find_relation_path(
         rel_type: RDF type required for each relation in the path
         graph: RDF graph containing the geometry relations
         reverse: whether the path may also follow a relation against its direction
-        relations: set of permitted relations, or None to allow all relations
 
     Returns:
         relation URIRefs in forward order, an empty list when both entities
-        are identical, or None when no permitted path exists
+        are identical, or None when no path exists
     """
     if not all(isinstance(value, URIRef) for value in (start_entity, end_entity, rel_type)):
         raise ConstraintViolation("geometry", "path arguments must be URIRefs")
@@ -356,8 +354,6 @@ def find_relation_path(
             for next_entity, relation in next_steps:
                 if next_entity in forward_distance:
                     continue
-                if relations is not None and relation not in relations:
-                    continue
 
                 forward_distance[next_entity] = distance
                 step_toward_start[next_entity] = (current, relation)
@@ -375,8 +371,6 @@ def find_relation_path(
                 previous_steps += relation_neighbors(current, rel_type, graph, reverse=False)
             for previous_entity, relation in previous_steps:
                 if previous_entity in backward_distance:
-                    continue
-                if relations is not None and relation not in relations:
                     continue
 
                 backward_distance[previous_entity] = distance
