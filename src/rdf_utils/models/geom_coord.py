@@ -656,11 +656,11 @@ def get_rotation_between_frames(
 
 def get_pose_coords(
     graph: Graph,
-    poses: list[PoseModel],
+    path: list[tuple[PoseModel, bool]],
     *,
     coord_policy: CoordPolicyProtocol | None = None,
-) -> Generator[tuple[PoseModel, list[PoseCoordModel]], None, None]:
-    """Yield each Pose relation with its PoseCoordinate models.
+) -> Generator[tuple[PoseModel, bool, list[PoseCoordModel]], None, None]:
+    """Yield each Pose relation of a path with its PoseCoordinate models.
 
     A Pose sampled by several coordinates yields all of them, unless a ``coord_policy`` or a
     graph-declared evaluator on the Pose selects a subset; the policy is then
@@ -668,20 +668,34 @@ def get_pose_coords(
 
     Parameters:
         graph: RDF graph containing the coordinates
-        poses: Pose relations whose coordinates to load
+        path: Pose relations whose coordinates to load, each with whether it is inverted,
+            as ``find_pose_path`` returns
         coord_policy: selects coordinates of a Pose sampled by several
 
     Yields:
-        each Pose relation paired with its loaded coordinates
+        each Pose relation, whether it is inverted, and its loaded coordinates
     """
-    for pose in poses:
+    for pose, inverted in path:
         yield (
             pose,
+            inverted,
             [
                 PoseCoordModel(coord_id=cid, graph=graph, pose=pose, coord_policy=coord_policy)
                 for cid in select_coords(pose, graph, coord_policy)
             ],
         )
+
+
+def is_sampled(coord: PoseCoordModel, graph: Graph) -> bool:
+    """Return whether all coordinate components requiring sampling have values in the graph."""
+    position, orientation = coord.position_coord, coord.orientation_coord
+    return (
+        URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in position.types
+        or get_coord_vectorxyz(position, graph) is not None
+    ) and (
+        URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in orientation.types
+        or get_orientation_coord_vals(orientation, graph) is not None
+    )
 
 
 def get_transform_between_frames(
@@ -717,32 +731,60 @@ def get_transform_between_frames(
     Returns:
         composed rigid transform with its translation in metres, identity for
         the same frame, or None when no Pose path exists
+
+    Raises:
+        ConstraintViolation: if a pose does not have exactly one selected
+            coordinate or requires sampling without a random generator.
     """
     path = find_pose_path(of_frame, wrt_frame, graph, reverse=reverse)
     if path is None:
         return None
 
-    result = RigidTransform.identity()
-    frame = of_frame
-    for pose, pose_coords in get_pose_coords(graph=graph, poses=path, coord_policy=coord_policy):
+    coords = []
+    for pose, inverted, pose_coords in get_pose_coords(graph, path, coord_policy=coord_policy):
         if len(pose_coords) != 1:
             raise ConstraintViolation(
                 "geometry",
                 f"Pose {pose.id} must have one coordinate, found {len(pose.coordinate_ids)}",
             )
+        coords.append((pose_coords[0], inverted))
+    return compose_pose_coords(
+        coords, graph, rng=rng, sample_graph=sample_graph, record_prov=record_prov
+    )
 
+
+def compose_pose_coords(
+    coords: list[tuple[PoseCoordModel, bool]],
+    graph: Graph,
+    rng: np.random.Generator | None = None,
+    *,
+    sample_graph: Graph | None = None,
+    record_prov: bool = False,
+) -> RigidTransform:
+    """Compose the rigid transformations along a pose path.
+
+    Parameters:
+        coords: selected pose coordinates in path order, each with whether its pose is
+            inverted
+        graph: RDF graph containing the coordinate values
+        rng: random generator for sampling coordinate values
+        sample_graph: graph in which to store sampled values
+        record_prov: whether to record provenance for sampling activities
+
+    Returns:
+        The composed rigid transformation with translation in metres,
+        or the identity transformation for an empty path.
+    """
+    result = RigidTransform.identity()
+    for coord, inverted in coords:
         transform = get_pose_coord_vals(
-            pose_coords[0],
+            coord,
             graph,
             rng=rng,
             sample_graph=sample_graph,
             record_prov=record_prov,
         )
-        if pose.of_id == frame:
-            frame = pose.wrt_id
-        else:
-            frame, transform = pose.of_id, transform.inv()
-        result = transform * result
+        result = (transform.inv() if inverted else transform) * result
 
     return result
 
