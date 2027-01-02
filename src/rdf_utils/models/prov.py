@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -213,7 +214,7 @@ def capture_file_prov(
 
     Parameters:
         graph: RDF graph receiving provenance.
-        path: Local file path, resolved before lookup.
+        path: Local file path, made absolute before lookup; symlinks are not followed.
         roots: Shared directory-to-identity map. Prefer package roots, then the deepest match;
             register a directory root when none matches. Roots must resolve locally for hashing.
         captured: Optional file-path-to-entity map; reuse the first capture without reading again.
@@ -228,7 +229,7 @@ def capture_file_prov(
         FileNotFoundError: When the file is missing and allow_missing is False.
         OSError: When the file cannot be read.
     """
-    path = Path(path).expanduser().resolve()
+    path = Path(os.path.abspath(Path(path).expanduser()))
     if captured is not None and path in captured:
         return captured[path]
 

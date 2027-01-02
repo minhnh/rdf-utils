@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 """Common textX model mixins and file discovery, without a textX dependency."""
 
+import os
 from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -26,8 +27,7 @@ from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, str]:
     """Resolve a `pkg:` import to its installed package and the imported file's relative path.
 
-    - `pkg:ros/<package>#<path>`: relative to the package's share directory, or its source
-      directory with `colcon build --symlink-install`
+    - `pkg:ros/<package>#<path>`: relative to the package's share directory
     - `pkg:generic/<import package>#<path>`: relative to the import package's directory
     - `pkg:pypi/<distribution>#<import package>/<path>`: relative to the import package's directory
 
@@ -62,15 +62,6 @@ def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, 
                 f"ROS package {purl.name!r} is not in the ament index; source the ROS workspace "
                 f"that installs it (import {import_uri!r})"
             )
-        # `colcon build --symlink-install` installs each file as a symlink to the source file, e.g.
-        # share/example/models/robot.scene -> src/example/models/robot.scene. Here src/example is
-        # the package directory.
-        installed = info.directory / subpath
-        if installed.is_symlink():
-            source = installed.resolve()
-            directory = source.parents[len(PurePosixPath(subpath).parts) - 1]
-            if directory / subpath == source:
-                info = replace(info, directory=directory)
         return info, subpath
 
     if purl.type == "generic":
@@ -114,7 +105,7 @@ def package_import(import_uri: str) -> str:
 
 
 def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None]]:
-    """Yield resolved paths, original import strings and importer paths.
+    """Yield absolute paths, original import strings and importer paths.
 
     Yield the root first, then traverse loaded imports breadth first, including nested imports.
     A file may appear more than once when imported through different relationships.
@@ -124,7 +115,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
 
     Yields:
         Tuples of (path, import_uri, importer):
-            path: Absolute, resolved path of the loaded model file.
+            path: Absolute path of the loaded model file; symlinks are not followed.
             import_uri: Original textX import string, such as "lab.scene" or
                 "pkg:pypi/scene-dsl#scene_dsl/robots/kinova.ktree"; None for the root model.
             importer: Absolute path of the model containing that import;
@@ -132,7 +123,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
     """
     root = getattr(model, "_tx_filename", None)
     if root is not None:
-        yield Path(root).resolve(), None, None
+        yield Path(os.path.abspath(root)), None, None
 
     pending_models = deque([model])
     traversed_models = set()
@@ -144,7 +135,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
         traversed_models.add(id(loaded))
 
         filename = getattr(loaded, "_tx_filename", None)
-        importer = Path(filename).resolve() if filename is not None else None
+        importer = Path(os.path.abspath(filename)) if filename is not None else None
         for declaration in getattr(loaded, "imports", ()):
             for imported in getattr(declaration, "_tx_loaded_models", ()):
                 pending_models.append(imported)
@@ -153,7 +144,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
                 if filename is None:
                     continue
 
-                entry = (Path(filename).resolve(), declaration.importURI, importer)
+                entry = (Path(os.path.abspath(filename)), declaration.importURI, importer)
                 if entry not in yielded_imports:
                     yielded_imports.add(entry)
                     yield entry
@@ -173,7 +164,7 @@ def add_import_prov(
 
     Parameters:
         graph: Graph receiving provenance.
-        path: Resolved model file path from `iter_model_paths`.
+        path: Model file path from `iter_model_paths`.
         import_uri: Original import string, or None for the root model.
         roots: Shared directory-to-identity map; roots must resolve to local files for hashing.
         allow_missing: Keep file locations without hashes when source files are missing.
@@ -188,8 +179,6 @@ def add_import_prov(
         ValueError: When a `pkg:` import is invalid, or its package's PURL already identifies
             another directory.
     """
-    path = Path(path).resolve()
-
     info, _ = resolve_package_import(import_uri)
     if info is not None and roots.get(info.directory) != info.purl:
         if info.purl in roots.values():
