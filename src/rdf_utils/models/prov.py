@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -213,7 +214,7 @@ def capture_file_prov(
 
     Parameters:
         graph: RDF graph receiving provenance.
-        path: Local file path, resolved before lookup.
+        path: Local file path, made absolute before lookup; symlinks are not followed.
         roots: Shared directory-to-identity map. Prefer package roots, then the deepest match;
             register a directory root when none matches. Roots must resolve locally for hashing.
         captured: Optional file-path-to-entity map; reuse the first capture without reading again.
@@ -228,7 +229,7 @@ def capture_file_prov(
         FileNotFoundError: When the file is missing and allow_missing is False.
         OSError: When the file cannot be read.
     """
-    path = Path(path).expanduser().resolve()
+    path = Path(os.path.abspath(Path(path).expanduser()))
     if captured is not None and path in captured:
         return captured[path]
 
@@ -646,13 +647,15 @@ def get_git_info(path: Path) -> tuple[str | None, str | None, str | None, bool]:
     """Read a checkout's revision, repository and relative source path.
 
     Parameters:
-        path: any path inside the worktree; the repository owning it is the one read
+        path: any path inside the worktree, or a symlink to one; the repository owning it is the
+            one read
 
     Returns:
         Revision, repository URL, POSIX subpath and dirty flag. The subpath is None
         at the worktree root or without a worktree. Without a committed repository,
         returns (None, None, None, False).
     """
+    path = path.resolve()
     try:
         with Repo(path, search_parent_directories=True) as repo:
             # A repository without a commit has no HEAD to read.
@@ -661,7 +664,7 @@ def get_git_info(path: Path) -> tuple[str | None, str | None, str | None, bool]:
             remote = next((url for r in repo.remotes if r.name == "origin" for url in r.urls), None)
             subpath = None
             if repo.working_tree_dir is not None:
-                relative = path.resolve().relative_to(Path(repo.working_tree_dir).resolve())
+                relative = path.relative_to(Path(repo.working_tree_dir).resolve())
                 if relative != Path("."):
                     subpath = relative.as_posix()
     except (InvalidGitRepositoryError, NoSuchPathError, ValueError, GitCommandError):
@@ -681,7 +684,7 @@ class PackageInfo:
         version: Installed version, when available.
         revision: Source revision, when available.
         repository: Source repository URL, when available.
-        dirty: Whether an editable checkout has uncommitted changes.
+        dirty: Whether the source checkout has uncommitted changes.
         directory: Python resource or ROS share directory, or None when unavailable.
     """
 
@@ -704,14 +707,16 @@ def get_py_pkg_info(name: str) -> PackageInfo:
     from other package managers is not queried.
 
     Parameters:
-        name: Python import name, e.g. `scene_dsl`, not the distribution name `scene-dsl`.
-              Resolved to its owning distribution through installed metadata.
+        name: Python import package, e.g. `scene_dsl` (not the distribution name `scene-dsl`) or
+              `ruamel.yaml` in a namespace package. Resolved to its owning distribution through
+              installed metadata.
 
     Returns:
         Package identity and metadata, with a generic identity when no distribution is found.
 
     Raises:
-        ValueError: When an import name belongs to multiple distributions.
+        ValueError: When an import name belongs to multiple distributions, or names a subpackage
+            of a regular package, e.g. `dateutil.parser`.
     """
     directory = None
     try:
@@ -720,6 +725,14 @@ def get_py_pkg_info(name: str) -> PackageInfo:
         spec = None
 
     if spec is not None and spec.submodule_search_locations is not None:
+        # A regular parent package, e.g. dateutil, has an origin (its __init__.py); a namespace
+        # parent, e.g. ruamel, has none.
+        parts = name.split(".")
+        for i in range(1, len(parts)):
+            parent = ".".join(parts[:i])
+            parent_spec = util.find_spec(parent)
+            if parent_spec is not None and parent_spec.origin is not None:
+                raise ValueError(f"{name!r} is a subpackage of the regular package {parent!r}")
         resource = resources.files(name)
         if isinstance(resource, Path):
             with resources.as_file(resource) as package_dir:
@@ -783,12 +796,14 @@ def get_py_pkg_info(name: str) -> PackageInfo:
 def get_ros_pkg_info(name: str) -> PackageInfo:
     """Read a ROS package's version and share directory through the optional ament index.
 
+    With `colcon build --symlink-install`, also read the git revision and repository of its source.
+
     Parameters:
         name: ROS package name, as registered in the ament index.
 
     Returns:
-        ROS PURL, version and share directory. If ament or the package is unavailable,
-        return an unversioned ROS identity with no directory.
+        ROS PURL, version, share directory and any source git info. If ament or the package is
+        unavailable, return an unversioned ROS identity with no directory.
 
     Raises:
         OSError: When an available package's manifest cannot be read.
@@ -803,15 +818,24 @@ def get_ros_pkg_info(name: str) -> PackageInfo:
     # ament's PackageNotFoundError is a KeyError; ament itself is optional.
     except (ImportError, KeyError):
         directory = None
-    version = None
+    version = revision = repository = None
+    dirty = False
     if directory is not None:
-        version = ElementTree.parse(directory / "package.xml").findtext("version")
+        manifest = directory / "package.xml"
+        version = ElementTree.parse(manifest).findtext("version")
         if version is not None:
             version = version.strip() or None
+        # Only `--symlink-install` links package.xml to its source; a normal install may be inside
+        # an unrelated repository.
+        if manifest.is_symlink():
+            revision, repository, _, dirty = get_git_info(manifest)
     return PackageInfo(
         name=name,
         purl=URIRef(PackageURL(type="ros", name=name, version=version).to_string()),
         version=version,
+        revision=revision,
+        repository=repository,
+        dirty=dirty,
         directory=directory,
     )
 

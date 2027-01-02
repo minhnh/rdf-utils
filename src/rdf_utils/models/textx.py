@@ -5,44 +5,106 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from importlib import resources, util
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from packageurl import PackageURL
 from rdflib import Dataset, Graph, Namespace, URIRef
 
 from rdf_utils.models.prov import (
+    PackageInfo,
     capture_file_prov,
     get_py_pkg_info,
+    get_ros_pkg_info,
     load_pkg_prov,
     load_transformation_prov,
 )
+from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
+
+
+def resolve_package_import(import_uri: str | None) -> tuple[PackageInfo | None, str]:
+    """Resolve a `pkg:` import to its installed package and the imported file's relative path.
+
+    - `pkg:ros/<package>#<path>`: relative to the package's share directory
+    - `pkg:generic/<import package>#<path>`: relative to the import package's directory
+    - `pkg:pypi/<distribution>#<import package>/<path>`: relative to the import package's directory
+
+    The subpath is normalized, so `..` cannot leave the package. Without a subpath, a `ros` or
+    `generic` import resolves to the package directory. Namespace, version, qualifiers and the
+    `pypi` distribution name are ignored.
+
+    Parameters:
+        import_uri: textX import string, or None for the root model.
+
+    Returns:
+        The package and `<path>`, so the file is `info.directory / path`; `(None, "")` if the
+        import is not a `pkg:` URL.
+
+    Raises:
+        ValueError: When a `pkg:` import is not one of these forms, or names a subpackage of a
+            regular package, e.g. `dateutil.parser`.
+        FileNotFoundError: When the package is not installed.
+    """
+    if import_uri is None or not import_uri.startswith("pkg:"):
+        return None, ""
+    try:
+        purl = PackageURL.from_string(import_uri)
+    except ValueError as error:
+        raise ValueError(f"Import {import_uri!r} is not a package URL: {error}") from error
+    subpath = purl.subpath or ""
+
+    if purl.type == "ros":
+        info = get_ros_pkg_info(purl.name)
+        if info.directory is None:
+            raise FileNotFoundError(
+                f"ROS package {purl.name!r} is not in the ament index; source the ROS workspace "
+                f"that installs it (import {import_uri!r})"
+            )
+        return info, subpath
+
+    if purl.type == "generic":
+        info = get_py_pkg_info(purl.name)
+        if info.directory is None:
+            raise FileNotFoundError(
+                f"Python package {purl.name!r} is not installed as files (import {import_uri!r})"
+            )
+        return info, subpath
+
+    if purl.type == "pypi":
+        # The subpath starts with the import package, e.g. dateutil/tz/tz.py.
+        package, _, subpath = subpath.partition("/")
+        if not package:
+            raise ValueError(
+                f"Import {import_uri!r} needs a subpath starting with an import package"
+            )
+        info = get_py_pkg_info(package)
+        if info.directory is None:
+            raise FileNotFoundError(
+                f"Python package {package!r} is not installed as files (import {import_uri!r})"
+            )
+        return info, subpath
+
+    raise ValueError(f"Unsupported package type {purl.type!r} in import {import_uri!r}")
 
 
 def package_import(import_uri: str) -> str:
-    """Resolve `<package>:<path>` to an installed asset; leave other imports unchanged.
+    """Resolve a `pkg:` import to the installed file; leave other imports unchanged.
+
+    Use as textX's `importURI_converter`.
 
     Raises:
-        NotImplementedError: When the package resources are not filesystem-backed.
+        ValueError: When a `pkg:` import is invalid; see `resolve_package_import`.
+        FileNotFoundError: When the package is not installed.
     """
-    package, colon, path = import_uri.partition(":")
-    if not colon or not package.isidentifier():
+    info, path = resolve_package_import(import_uri)
+    if info is None:
         return import_uri
-
-    spec = util.find_spec(package)
-    if spec is None or spec.submodule_search_locations is None:
-        return import_uri
-
-    directory = resources.files(package)
-    if not isinstance(directory, Path):
-        raise NotImplementedError("Package imports require filesystem-backed resources")
-    with resources.as_file(directory / path) as asset:
-        return str(asset)
+    return str(info.directory / path)
 
 
 def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None]]:
-    """Yield resolved paths, original import strings and importer paths.
+    """Yield absolute paths, original import strings and importer paths.
 
     Yield the root first, then traverse loaded imports breadth first, including nested imports.
     A file may appear more than once when imported through different relationships.
@@ -52,15 +114,15 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
 
     Yields:
         Tuples of (path, import_uri, importer):
-            path: Absolute, resolved path of the loaded model file.
+            path: Absolute path of the loaded model file; symlinks are not followed.
             import_uri: Original textX import string, such as "lab.scene" or
-                "scene_dsl:robots/kinova.ktree"; None for the root model.
+                "pkg:pypi/scene-dsl#scene_dsl/robots/kinova.ktree"; None for the root model.
             importer: Absolute path of the model containing that import;
                 None for the root model.
     """
     root = getattr(model, "_tx_filename", None)
     if root is not None:
-        yield Path(root).resolve(), None, None
+        yield Path(root), None, None
 
     pending_models = deque([model])
     traversed_models = set()
@@ -72,7 +134,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
         traversed_models.add(id(loaded))
 
         filename = getattr(loaded, "_tx_filename", None)
-        importer = Path(filename).resolve() if filename is not None else None
+        importer = Path(filename) if filename is not None else None
         for declaration in getattr(loaded, "imports", ()):
             for imported in getattr(declaration, "_tx_loaded_models", ()):
                 pending_models.append(imported)
@@ -81,7 +143,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
                 if filename is None:
                     continue
 
-                entry = (Path(filename).resolve(), declaration.importURI, importer)
+                entry = (Path(filename), declaration.importURI, importer)
                 if entry not in yielded_imports:
                     yielded_imports.add(entry)
                     yield entry
@@ -97,9 +159,11 @@ def add_import_prov(
 ) -> URIRef:
     """Record a model file's relative location and hash under a directory or package root.
 
+    A `pkg:` import is recorded under its package's PURL; a ROS package is also typed `ros:Package`.
+
     Parameters:
         graph: Graph receiving provenance.
-        path: Resolved model file path from `iter_model_paths`.
+        path: Model file path from `iter_model_paths`.
         import_uri: Original import string, or None for the root model.
         roots: Shared directory-to-identity map; roots must resolve to local files for hashing.
         allow_missing: Keep file locations without hashes when source files are missing.
@@ -108,27 +172,20 @@ def add_import_prov(
         File entity URI. Files outside known roots receive a new directory root.
 
     Raises:
-        FileNotFoundError: When a source file is missing during hashing and allow_missing is False.
+        FileNotFoundError: When a source file is missing during hashing and allow_missing is False,
+            or an imported package is not installed.
         OSError: When a source file cannot be read.
-        ValueError: When a package has no filesystem directory, or its distribution PURL
-            already identifies another import-package directory.
+        ValueError: When a `pkg:` import is invalid, or its package's PURL already identifies
+            another directory.
     """
-    path = Path(path).resolve()
+    info, _ = resolve_package_import(import_uri)
+    if info is not None and roots.get(info.directory) != info.purl:
+        if info.purl in roots.values():
+            raise ValueError(f"{info.purl} already identifies another import-package directory")
 
-    if import_uri is not None and package_import(import_uri) != import_uri:
-        package = import_uri.partition(":")[0]
-        info = get_py_pkg_info(package)
-
-        directory = info.directory
-        if directory is None:
-            raise ValueError(f"Package {package!r} has no filesystem directory")
-
-        if roots.get(directory) != info.purl:
-            if info.purl in roots.values():
-                raise ValueError(f"{info.purl} already identifies another import-package directory")
-
-            load_pkg_prov(graph, info)
-            roots[directory] = info.purl
+        is_ros = info.purl.startswith("pkg:ros/")
+        load_pkg_prov(graph, info, additional_types=(URI_ROS_TYPE_PACKAGE,) if is_ros else ())
+        roots[info.directory] = info.purl
 
     return capture_file_prov(graph, path, roots=roots, allow_missing=allow_missing)
 

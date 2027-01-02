@@ -79,7 +79,7 @@ def test_inherited_namespace_follows_parent_and_rejects_other_parents():
 def test_package_import_resolves_assets_and_preserves_other_imports():
     from rdf_utils.models.textx import package_import
 
-    assert Path(package_import("rdf_utils:models/textx.py")).is_file()
+    assert Path(package_import("pkg:generic/rdf_utils#models/textx.py")).is_file()
     for uri in ("local.scene", "math:x.scene", "no_such_package_xyz:x.scene"):
         assert package_import(uri) == uri
 
@@ -126,7 +126,7 @@ def test_import_provenance_uses_replaceable_directory_roots(tmp_path):
     root.write_text("root")
     file_id = add_import_prov(graph, root, None, roots=roots)
     assert graph.value(file_id, DCTERMS.identifier) is not None
-    asset_uri = "rdf_utils:models/textx.py"
+    asset_uri = "pkg:generic/rdf_utils#models/textx.py"
     asset = Path(package_import(asset_uri))
     asset_id = add_import_prov(graph, asset, asset_uri, roots=roots)
     sibling = asset.with_name("prov.py")
@@ -247,7 +247,7 @@ def test_import_provenance_rejects_distribution_purl_shared_by_different_directo
     from rdf_utils.models.prov import get_py_pkg_info
     from rdf_utils.models.textx import add_import_prov, package_import
 
-    import_uri = "rdf_utils:models/textx.py"
+    import_uri = "pkg:generic/rdf_utils#models/textx.py"
     path = Path(package_import(import_uri))
     info = get_py_pkg_info("rdf_utils")
     graph = Graph()
@@ -262,3 +262,135 @@ def test_import_provenance_rejects_distribution_purl_shared_by_different_directo
     triples = set(graph)
     assert add_import_prov(graph, path, import_uri, roots=roots) == first
     assert set(graph) == triples
+
+
+@pytest.fixture
+def ros_package(tmp_path):
+    """ROS package `example` in a mocked ament index."""
+    import sys
+    from unittest.mock import patch
+
+    share = tmp_path / "install/share/example"
+    (share / "models").mkdir(parents=True)
+    (share / "package.xml").write_text(
+        "<package><name>example</name><version>1.2.3</version></package>"
+    )
+    (share / "models/robot.scene").write_text("robot")
+    (share / "models/arm.scene").write_text("arm")
+
+    def get_package_share_directory(name):
+        if name != "example":
+            raise KeyError(name)
+        return str(share)
+
+    packages = SimpleNamespace(get_package_share_directory=get_package_share_directory)
+    with patch.dict(sys.modules, {"ament_index_python.packages": packages}):
+        yield share
+
+
+def test_resolve_package_import_gives_package_and_path(ros_package):
+    from rdflib import URIRef
+
+    from rdf_utils.models.textx import resolve_package_import
+
+    info, path = resolve_package_import("pkg:ros/example#models/robot.scene")
+    assert (info.purl, info.directory, path) == (
+        URIRef("pkg:ros/example@1.2.3"),
+        ros_package,
+        "models/robot.scene",
+    )
+    # `..` cannot leave the package.
+    _, path = resolve_package_import("pkg:ros/example#../models/./robot.scene")
+    assert path == "models/robot.scene"
+    # Namespace, version and qualifiers are ignored; no subpath names the package directory.
+    _, path = resolve_package_import("pkg:ros/ns/example@9.9?distro=jazzy#models/robot.scene")
+    assert path == "models/robot.scene"
+    info, path = resolve_package_import("pkg:ros/example")
+    assert info.directory / path == ros_package
+
+    info, path = resolve_package_import("pkg:generic/rdf_utils#models/textx.py")
+    assert (info.name, path) == ("rdf_utils", "models/textx.py")
+    assert (info.directory / path).is_file()
+
+    # A pypi subpath starts with the import package, here `packageurl` of `packageurl-python`.
+    info, path = resolve_package_import("pkg:pypi/packageurl-python#packageurl/utils.py")
+    assert (info.name, path) == ("packageurl", "utils.py")
+    assert (info.directory / path).is_file()
+
+    for uri in ("local.scene", "models/robot.scene", None):
+        assert resolve_package_import(uri) == (None, "")
+
+
+@pytest.mark.parametrize(
+    "import_uri, error, match",
+    [
+        ("pkg:ros/#models/robot.scene", ValueError, "not a package URL"),
+        (
+            "pkg:ros/no_such_package_xyz#models/robot.scene",
+            FileNotFoundError,
+            "not in the ament index",
+        ),
+        ("pkg:generic/no_such_package_xyz#x.scene", FileNotFoundError, "not installed"),
+        (
+            "pkg:pypi/packageurl-python#packageurl.contrib/x.py",
+            ValueError,
+            "subpackage of the regular package 'packageurl'",
+        ),
+        ("pkg:pypi/packageurl-python", ValueError, "subpath starting with an import package"),
+        (
+            "pkg:pypi/packageurl-python#no_such_package_xyz/x.scene",
+            FileNotFoundError,
+            "not installed",
+        ),
+        ("pkg:npm/rdf-utils#rdf_utils/models/textx.py", ValueError, "Unsupported package type"),
+    ],
+)
+def test_package_import_rejects_malformed_or_missing_packages(import_uri, error, match):
+    from rdf_utils.models.textx import package_import
+
+    with pytest.raises(error, match=match):
+        package_import(import_uri)
+
+
+@pytest.mark.parametrize("symlink_install", [False, True])
+def test_ros_import_provenance_roots_files_at_ros_package(ros_package, tmp_path, symlink_install):
+    """Files stay under the share directory; only symlinks to the sources give git info."""
+    from git import Repo
+    from rdflib import RDF, Graph, Literal, URIRef
+    from rdflib.namespace import PROV, SDO
+
+    from rdf_utils.models.prov import get_file_path
+    from rdf_utils.models.textx import add_import_prov, package_import
+    from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
+
+    # The workspace repository is not the package's source, so its revision must not be recorded.
+    with Repo.init(tmp_path) as repo:
+        repo.index.commit("Workspace")
+    revision, repository = None, None
+    if symlink_install:
+        source = tmp_path / "src/example"
+        (source / "models").mkdir(parents=True)
+        for name in ("package.xml", "models/robot.scene", "models/arm.scene"):
+            (ros_package / name).rename(source / name)
+            (ros_package / name).symlink_to(source / name)
+        with Repo.init(source) as repo:
+            repo.git.add(all=True)
+            revision = Literal(repo.index.commit("Package").hexsha)
+            repo.create_remote("origin", "git@github.com:example/example.git")
+        repository = URIRef("https://github.com/example/example")
+
+    import_uri = "pkg:ros/example#models/robot.scene"
+    path = Path(package_import(import_uri))
+    graph, roots = Graph(), {}
+    file_id = add_import_prov(graph, path, import_uri, roots=roots)
+    # Relative import from the package's model.
+    sibling_id = add_import_prov(graph, path.with_name("arm.scene"), "arm.scene", roots=roots)
+
+    purl = URIRef("pkg:ros/example@1.2.3")
+    assert roots == {ros_package: purl}
+    assert (purl, RDF.type, URI_ROS_TYPE_PACKAGE) in graph
+    assert graph.value(purl, SDO.identifier) == revision
+    assert graph.value(purl, SDO.codeRepository) == repository
+    for entity, name in ((file_id, "robot.scene"), (sibling_id, "arm.scene")):
+        assert graph.value(graph.value(entity, PROV.atLocation), PROV.atLocation) == purl
+        assert get_file_path(graph, entity, check_hash=True) == ros_package / "models" / name

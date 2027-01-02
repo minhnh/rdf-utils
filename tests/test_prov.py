@@ -737,6 +737,18 @@ def test_import_package_info_handles_unknown_and_ambiguous_owners():
         get_py_pkg_info("shared")
 
 
+def test_import_package_info_rejects_subpackage_of_regular_package(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="subpackage of the regular package 'rdf_utils'"):
+        get_py_pkg_info("rdf_utils.models")
+
+    # A package in a namespace package (no `__init__.py`), like `ruamel.yaml`, is an import package.
+    package = tmp_path / "nsprov" / "sub"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert get_py_pkg_info("nsprov.sub").directory == package.resolve()
+
+
 def test_ros_package_metadata_and_graph_loading(tmp_path):
     from types import SimpleNamespace
 
