@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 """Common textX model mixins and file discovery, without a textX dependency."""
 
-import os
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -123,7 +122,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
     """
     root = getattr(model, "_tx_filename", None)
     if root is not None:
-        yield Path(os.path.abspath(root)), None, None
+        yield Path(root), None, None
 
     pending_models = deque([model])
     traversed_models = set()
@@ -135,7 +134,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
         traversed_models.add(id(loaded))
 
         filename = getattr(loaded, "_tx_filename", None)
-        importer = Path(os.path.abspath(filename)) if filename is not None else None
+        importer = Path(filename) if filename is not None else None
         for declaration in getattr(loaded, "imports", ()):
             for imported in getattr(declaration, "_tx_loaded_models", ()):
                 pending_models.append(imported)
@@ -144,7 +143,7 @@ def iter_model_paths(model: Any) -> Iterator[tuple[Path, str | None, Path | None
                 if filename is None:
                     continue
 
-                entry = (Path(os.path.abspath(filename)), declaration.importURI, importer)
+                entry = (Path(filename), declaration.importURI, importer)
                 if entry not in yielded_imports:
                     yielded_imports.add(entry)
                     yield entry

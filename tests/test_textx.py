@@ -354,22 +354,30 @@ def test_package_import_rejects_malformed_or_missing_packages(import_uri, error,
 
 @pytest.mark.parametrize("symlink_install", [False, True])
 def test_ros_import_provenance_roots_files_at_ros_package(ros_package, tmp_path, symlink_install):
-    """Files stay under the share directory, also when installed as symlinks to their sources."""
-    from rdflib import RDF, Graph, URIRef
-    from rdflib.namespace import PROV
+    """Files stay under the share directory; only symlinks to the sources give git info."""
+    from git import Repo
+    from rdflib import RDF, Graph, Literal, URIRef
+    from rdflib.namespace import PROV, SDO
 
     from rdf_utils.models.prov import get_file_path
     from rdf_utils.models.textx import add_import_prov, package_import
     from rdf_utils.models.vocab import URI_ROS_TYPE_PACKAGE
 
+    # The workspace repository is not the package's source, so its revision must not be recorded.
+    with Repo.init(tmp_path) as repo:
+        repo.index.commit("Workspace")
+    revision, repository = None, None
     if symlink_install:
-        source = tmp_path / "src/example/models"
-        source.mkdir(parents=True)
-        for name in ("robot.scene", "arm.scene"):
-            (source / name).write_text(name)
-            installed = ros_package / "models" / name
-            installed.unlink()
-            installed.symlink_to(source / name)
+        source = tmp_path / "src/example"
+        (source / "models").mkdir(parents=True)
+        for name in ("package.xml", "models/robot.scene", "models/arm.scene"):
+            (ros_package / name).rename(source / name)
+            (ros_package / name).symlink_to(source / name)
+        with Repo.init(source) as repo:
+            repo.git.add(all=True)
+            revision = Literal(repo.index.commit("Package").hexsha)
+            repo.create_remote("origin", "git@github.com:example/example.git")
+        repository = URIRef("https://github.com/example/example")
 
     import_uri = "pkg:ros/example#models/robot.scene"
     path = Path(package_import(import_uri))
@@ -381,6 +389,8 @@ def test_ros_import_provenance_roots_files_at_ros_package(ros_package, tmp_path,
     purl = URIRef("pkg:ros/example@1.2.3")
     assert roots == {ros_package: purl}
     assert (purl, RDF.type, URI_ROS_TYPE_PACKAGE) in graph
+    assert graph.value(purl, SDO.identifier) == revision
+    assert graph.value(purl, SDO.codeRepository) == repository
     for entity, name in ((file_id, "robot.scene"), (sibling_id, "arm.scene")):
         assert graph.value(graph.value(entity, PROV.atLocation), PROV.atLocation) == purl
         assert get_file_path(graph, entity, check_hash=True) == ros_package / "models" / name

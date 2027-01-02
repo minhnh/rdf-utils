@@ -262,7 +262,7 @@ def capture_file_prov(
             raise
 
     if not identity.startswith("pkg:"):
-        commit, repository, _, dirty = get_git_info(path.resolve())
+        commit, repository, _, dirty = get_git_info(path)
         if commit is not None:
             graph.add((file_id, SDO.identifier, Literal(f"{commit}-dirty" if dirty else commit)))
         if repository is not None:
@@ -647,13 +647,15 @@ def get_git_info(path: Path) -> tuple[str | None, str | None, str | None, bool]:
     """Read a checkout's revision, repository and relative source path.
 
     Parameters:
-        path: any path inside the worktree; the repository owning it is the one read
+        path: any path inside the worktree, or a symlink to one; the repository owning it is the
+            one read
 
     Returns:
         Revision, repository URL, POSIX subpath and dirty flag. The subpath is None
         at the worktree root or without a worktree. Without a committed repository,
         returns (None, None, None, False).
     """
+    path = path.resolve()
     try:
         with Repo(path, search_parent_directories=True) as repo:
             # A repository without a commit has no HEAD to read.
@@ -662,7 +664,7 @@ def get_git_info(path: Path) -> tuple[str | None, str | None, str | None, bool]:
             remote = next((url for r in repo.remotes if r.name == "origin" for url in r.urls), None)
             subpath = None
             if repo.working_tree_dir is not None:
-                relative = path.resolve().relative_to(Path(repo.working_tree_dir).resolve())
+                relative = path.relative_to(Path(repo.working_tree_dir).resolve())
                 if relative != Path("."):
                     subpath = relative.as_posix()
     except (InvalidGitRepositoryError, NoSuchPathError, ValueError, GitCommandError):
@@ -682,7 +684,7 @@ class PackageInfo:
         version: Installed version, when available.
         revision: Source revision, when available.
         repository: Source repository URL, when available.
-        dirty: Whether an editable checkout has uncommitted changes.
+        dirty: Whether the source checkout has uncommitted changes.
         directory: Python resource or ROS share directory, or None when unavailable.
     """
 
@@ -794,12 +796,14 @@ def get_py_pkg_info(name: str) -> PackageInfo:
 def get_ros_pkg_info(name: str) -> PackageInfo:
     """Read a ROS package's version and share directory through the optional ament index.
 
+    With `colcon build --symlink-install`, also read the git revision and repository of its source.
+
     Parameters:
         name: ROS package name, as registered in the ament index.
 
     Returns:
-        ROS PURL, version and share directory. If ament or the package is unavailable,
-        return an unversioned ROS identity with no directory.
+        ROS PURL, version, share directory and any source git info. If ament or the package is
+        unavailable, return an unversioned ROS identity with no directory.
 
     Raises:
         OSError: When an available package's manifest cannot be read.
@@ -814,15 +818,24 @@ def get_ros_pkg_info(name: str) -> PackageInfo:
     # ament's PackageNotFoundError is a KeyError; ament itself is optional.
     except (ImportError, KeyError):
         directory = None
-    version = None
+    version = revision = repository = None
+    dirty = False
     if directory is not None:
-        version = ElementTree.parse(directory / "package.xml").findtext("version")
+        manifest = directory / "package.xml"
+        version = ElementTree.parse(manifest).findtext("version")
         if version is not None:
             version = version.strip() or None
+        # Only `--symlink-install` links package.xml to its source; a normal install may be inside
+        # an unrelated repository.
+        if manifest.is_symlink():
+            revision, repository, _, dirty = get_git_info(manifest)
     return PackageInfo(
         name=name,
         purl=URIRef(PackageURL(type="ros", name=name, version=version).to_string()),
         version=version,
+        revision=revision,
+        repository=repository,
+        dirty=dirty,
         directory=directory,
     )
 
