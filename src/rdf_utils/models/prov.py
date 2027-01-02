@@ -262,7 +262,7 @@ def capture_file_prov(
             raise
 
     if not identity.startswith("pkg:"):
-        commit, repository, _, dirty = get_git_info(path)
+        commit, repository, _, dirty = get_git_info(path.resolve())
         if commit is not None:
             graph.add((file_id, SDO.identifier, Literal(f"{commit}-dirty" if dirty else commit)))
         if repository is not None:
